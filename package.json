@@ -1,1 +1,1 @@
-{"engines":{"node":">=18"},"main":"server.js","name":"jo-data-server","scripts":{"start":"node server.js"},"version":"1.0.0"}
+{"engines":{"node":">=18"},"main":"server (1).js","name":"jo-data-server","scripts":{"start":"node server (1).js"},"version":"1.0.0"}

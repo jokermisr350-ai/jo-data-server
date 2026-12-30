@@ -1,11 +1,11 @@
 <!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>لوحة تحكم JO Data 👑</title>
-<meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font-family:sans-serif;background:#2a0209;color:#fff2d9;padding:20px}input,textarea,button{padding:10px;border-radius:10px;border:1px solid #f2b33d;background:#161e27;color:#fff}button{background:#f2b33d;color:#111;font-weight:bold;cursor:pointer}button:disabled{opacity:.55;cursor:wait}pre{background:#161e27;padding:12px;border-radius:10px;overflow:auto;direction:ltr;text-align:left}textarea{width:100%;height:220px;direction:ltr;text-align:left}.card{background:#3a0712;border:1px solid #f2b33d;border-radius:14px;padding:14px;margin:12px 0}.account{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;background:#161e27;border-radius:12px;padding:12px;margin:8px 0}.phone{direction:ltr;font-weight:bold}.muted{color:#f7d9a0}.ok{color:#7dff9a}.err{color:#ff9a9a}</style></head>
+<meta name="viewport" content="width=device-width,initial-scale=1"><style>*{box-sizing:border-box}body{font-family:sans-serif;background:#2a0209;color:#fff2d9;padding:20px}input,textarea,button{max-width:100%;padding:10px;border-radius:10px;border:1px solid #f2b33d;background:#161e27;color:#fff}button{background:#f2b33d;color:#111;font-weight:bold;cursor:pointer}button:disabled{opacity:.55;cursor:wait}pre{background:#161e27;padding:12px;border-radius:10px;overflow:auto;direction:ltr;text-align:left}textarea{width:100%;height:220px;direction:ltr;text-align:left}.card{background:#3a0712;border:1px solid #f2b33d;border-radius:14px;padding:14px;margin:12px 0}.account{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;background:#161e27;border-radius:12px;padding:12px;margin:8px 0}.phone{direction:ltr;font-weight:bold}.muted{color:#f7d9a0}.ok{color:#7dff9a}.err{color:#ff9a9a}</style></head>
 <body><h1>لوحة تحكم JO Data 👑</h1>
 <p>كلمة سر المالك (OWNER_TOKEN): <input id="tok" type="password" autocomplete="off"> <button id="loadBtn" onclick="loadAll()">عرض الطلبات والاستبدالات والحسابات</button></p>
 <section class="card" aria-labelledby="verifyTitle">
 <h2 id="verifyTitle">إثبات أرقام العملاء</h2>
 <p class="muted">إثبات الرقم وحده لا يفتح كوينز الإحالة؛ تظل معلقة حتى 15 نشاطًا مؤكدًا أو أول طلب مدفوع مؤكد.</p>
-<p><input id="verifyPhone" inputmode="tel" autocomplete="off" placeholder="رقم العميل"> <button id="verifyBtn" onclick="verifyPhoneFromInput()">إثبات الرقم</button></p>
+<p><input id="verifyPhone" inputmode="tel" autocomplete="tel" placeholder="رقم العميل: 01xxxxxxxxx" onkeydown="if(event.key==='Enter')verifyPhoneFromInput()"> <button id="verifyBtn" onclick="verifyPhoneFromInput()">إثبات الرقم</button></p>
 <p id="verifyMsg" role="status"></p>
 <h3>حسابات منتظرة إثبات الرقم</h3>
 <div id="pendingAccounts">اضغط عرض الحسابات بعد إدخال كلمة سر المالك.</div>
@@ -15,7 +15,18 @@
 <h2>تحديث الأكواد والباقات والعروض (JSON)</h2>
 <textarea id="cat"></textarea><br><button onclick="saveCat()">حفظ ونشر لكل العملاء</button> <span id="msg"></span>
 <script>
-const H=()=>({Authorization:'Bearer '+document.getElementById('tok').value,'Content-Type':'application/json'});
+const H=()=>({Authorization:'Bearer '+document.getElementById('tok').value.trim(),'Content-Type':'application/json'});
+function normalizePhone(value){
+  let x=String(value||'').trim()
+    .replace(/[٠-٩]/g,d=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g,d=>String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/[\s\-()]/g,'');
+  if(x.startsWith('+20'))x='0'+x.slice(3);
+  else if(x.startsWith('0020'))x='0'+x.slice(4);
+  else if(/^20\d{10}$/.test(x))x='0'+x.slice(2);
+  else if(/^1\d{9}$/.test(x))x='0'+x;
+  return /^01\d{9}$/.test(x)?x:'';
+}
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let verifying=false;
 function setVerifyMsg(text,ok){
@@ -25,42 +36,59 @@ function setVerifyMsg(text,ok){
 }
 async function loadAccounts(){
   const box=document.getElementById('pendingAccounts');
-  const r=await fetch('/api/accounts',{headers:H()});
-  const data=await r.json().catch(()=>({}));
-  if(!r.ok){box.textContent='تعذر عرض الحسابات: تأكد من كلمة سر المالك.';return;}
+  let r,data;
+  try{
+    r=await fetch('/api/accounts',{headers:H()});
+    data=await r.json().catch(()=>({}));
+  }catch(e){box.textContent='تعذر الاتصال بالسيرفر لعرض الحسابات، حاول مرة أخرى.';return false;}
+  if(!r.ok){box.textContent='تعذر عرض الحسابات: تأكد من كلمة سر المالك.';return false;}
   const pending=(data.accounts||[]).filter(a=>!a.phoneVerified);
-  if(!pending.length){box.textContent='لا توجد حسابات منتظرة إثبات الرقم.';return;}
+  if(!pending.length){box.textContent='لا توجد حسابات منتظرة إثبات الرقم.';return true;}
   box.innerHTML=pending.map(a=>'<div class="account"><span><span class="phone">'+esc(a.phone)+'</span>'+(a.name?' — '+esc(a.name):'')+'<br><span class="muted">كوينز معلقة: '+esc(a.pendingCoins||0)+' · نشاط مؤكد: '+esc(a.confirmedActivity||0)+'</span></span><button data-verify-phone="'+esc(a.phone)+'" onclick="verifyPhone(this.dataset.verifyPhone,this)">إثبات الرقم</button></div>').join('');
+  return true;
 }
 async function loadAll(){
   const btn=document.getElementById('loadBtn');
   btn.disabled=true;
   try{
-    document.getElementById('orders').textContent=JSON.stringify(await(await fetch('/api/orders',{headers:H()})).json(),null,2);
-    document.getElementById('reds').textContent=JSON.stringify(await(await fetch('/api/redemptions',{headers:H()})).json(),null,2);
+    if(!document.getElementById('tok').value.trim()){setVerifyMsg('اكتب كلمة سر المالك أولًا.',false);return;}
+    const ordersRes=await fetch('/api/orders',{headers:H()});
+    const redsRes=await fetch('/api/redemptions',{headers:H()});
+    if(!ordersRes.ok||!redsRes.ok){
+      document.getElementById('orders').textContent='تعذر العرض: تأكد من كلمة سر المالك.';
+      document.getElementById('reds').textContent='تعذر العرض: تأكد من كلمة سر المالك.';
+      await loadAccounts();
+      return;
+    }
+    document.getElementById('orders').textContent=JSON.stringify(await ordersRes.json(),null,2);
+    document.getElementById('reds').textContent=JSON.stringify(await redsRes.json(),null,2);
     await loadAccounts();
   }catch(e){
     setVerifyMsg('تعذر تحميل البيانات، حاول مرة أخرى.',false);
   }finally{btn.disabled=false;}
 }
 async function verifyPhone(phone,btn){
-  phone=String(phone||'').trim();
-  if(!phone){setVerifyMsg('اكتب رقم العميل أولًا.',false);return;}
+  const rawPhone=String(phone||'').trim();
+  phone=normalizePhone(rawPhone);
+  if(!rawPhone){setVerifyMsg('اكتب رقم العميل أولًا.',false);return;}
+  if(!phone){setVerifyMsg('الرقم غير صحيح: اكتب رقم موبايل مصري من 11 رقمًا يبدأ بـ01.',false);return;}
+  if(!document.getElementById('tok').value.trim()){setVerifyMsg('اكتب كلمة سر المالك أولًا.',false);return;}
   if(verifying)return;
   verifying=true;
-  const buttons=[document.getElementById('verifyBtn'),btn].filter(Boolean);
+  const buttons=[...document.querySelectorAll('#verifyBtn,[data-verify-phone]')];
   buttons.forEach(b=>b.disabled=true);
   setVerifyMsg('جاري إثبات الرقم…',true);
   try{
     const r=await fetch('/api/accounts/'+encodeURIComponent(phone)+'/verify',{method:'POST',headers:H(),body:'{}'});
-    await r.json().catch(()=>({}));
+    const data=await r.json().catch(()=>({}));
     if(!r.ok){
       setVerifyMsg(r.status===404?'الرقم غير مسجل في التطبيق.':'تعذر إثبات الرقم: تأكد من كلمة سر المالك.',false);
       return;
     }
-    setVerifyMsg('تم إثبات الرقم بنجاح ✓ كوينز الإحالة تظل معلقة حتى شرط الفتح.',true);
+    setVerifyMsg(data.alreadyVerified?'الرقم مثبت بالفعل ✓ لم تتغير أي كوينز.':'تم إثبات الرقم بنجاح ✓ كوينز الإحالة تظل معلقة حتى شرط الفتح.',true);
     document.getElementById('verifyPhone').value='';
-    await loadAccounts();
+    const refreshed=await loadAccounts();
+    if(!refreshed)setVerifyMsg((data.alreadyVerified?'الرقم مثبت بالفعل ✓':'تم إثبات الرقم بنجاح ✓')+' لكن تعذر تحديث قائمة الحسابات الآن.',true);
   }catch(e){
     setVerifyMsg('تعذر الاتصال بالسيرفر، حاول مرة أخرى.',false);
   }finally{

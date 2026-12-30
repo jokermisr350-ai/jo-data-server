@@ -1,15 +1,50 @@
 // JO Data Server — بدون أي مكتبات خارجية (Node.js فقط)
-// تحديث رابط الإحالة العام + نظام إحالة محمي (كوينز معلقة حتى إثبات الرقم ونشاط مؤكد أو أول طلب مدفوع مؤكد)
-const http=require('http'),fs=require('fs'),path=require('path'),crypto=require('crypto');
+// رابط الإحالة العام + إحالة محمية 5/3 (معلقة حتى إثبات الرقم ونشاط مؤكد أو أول طلب مدفوع مؤكد)
+// + تجهيز ربط AdMob rewarded SSV وayeT-Studios Offerwall S2S (لا يمنح أي كوينز من ادعاء العميل وحده).
+// + عجلة حتى 3 لفات يوميًا (5 أنشطة مؤكدة منفصلة لكل لفة، جائزة 2 ثابتة) وهدية يوم بسلسلة 1،1،2،2،3،4،5، الكل داخل حد 100 يوميًا.
+// التفعيل الحقيقي مشروط بمتغيرات البيئة الموثقة أسفل، وبمراجعة/اختبار خارج هذا الملف.
+const http=require('http'),https=require('https'),fs=require('fs'),path=require('path'),crypto=require('crypto');
 const PORT=process.env.PORT||3000;
 const OWNER_TOKEN=process.env.OWNER_TOKEN||'';
 const ACTIVITY_CALLBACK_SECRET=process.env.ACTIVITY_CALLBACK_SECRET||'';
+// --- AdMob (معرّفات غير سرية؛ لا توجد مفاتيح سرية لـAdMob في هذا الربط) ---
+// App ID ووحدة الإعلان المكافئ كما أُعطيا. يمكن تجاوزهما من البيئة عند تغيير الحساب/الوحدة لاحقًا.
+const ADMOB_APP_ID=process.env.ADMOB_APP_ID||'ca-app-pub-2294539030021661~7409476171';
+const ADMOB_REWARDED_AD_UNIT_ID=process.env.ADMOB_REWARDED_AD_UNIT_ID||'ca-app-pub-2294539030021661/5279861655';
+// في SSV callback ترسل Google قيمة ad_unit رقمية عادة (الجزء بعد /)، فنقبل الصورتين ونرفض غيرهما.
+const ADMOB_REWARDED_AD_UNIT_NUMERIC_ID=String(ADMOB_REWARDED_AD_UNIT_ID).split('/').pop();
+// بوابة تفعيل صريحة: تظل 503 حتى يضبط المالك ADMOB_SSV_ENABLED=true بعد مراجعة AdMob واختبار الهاتف.
+const ADMOB_SSV_ENABLED=process.env.ADMOB_SSV_ENABLED==='true';
+// مفاتيح Google العامة للتحقق من توقيع SSV (ECDSA P-256/SHA-256/DER). تُجلب وتُخزّن مؤقتًا أقل من 24 ساعة.
+// لا تُغيّر ADMOB_SSV_KEYS_URL في الإنتاج؛ التجاوز مسموح فقط https أو http على localhost للاختبار المحلي.
+const ADMOB_SSV_KEYS_URL=process.env.ADMOB_SSV_KEYS_URL||'https://gstatic.com/admob/reward/verifier-keys.json';
+const ADMOB_REWARD_ITEM=process.env.ADMOB_REWARD_ITEM||''; // اختياري: إن ضُبط يجب أن يطابق reward_item
+const ADMOB_MAX_COINS_PER_CALLBACK=Math.max(1,Math.min(100,parseInt(process.env.ADMOB_MAX_COINS_PER_CALLBACK,10)||10));
+const ADMOB_SSV_MAX_AGE_MS=Math.max(60000,parseInt(process.env.ADMOB_SSV_MAX_AGE_MS,10)||24*60*60*1000);
+// --- ayeT-Studios Offerwall (السر من البيئة فقط؛ لا يُكتب أي مفتاح حقيقي في الملف) ---
+// AYET_API_KEY هو Publisher API key المستخدم في HMAC. AYET_CALLBACK_SECRET اسم بديل مقبول لنفس السر.
+const AYET_API_KEY=process.env.AYET_API_KEY||process.env.AYET_CALLBACK_SECRET||'';
+// إن وُجد السر يعمل المسار، إلا إذا أوقفه المالك صراحة بـ AYET_CALLBACK_ENABLED=false.
+const AYET_CALLBACK_ENABLED=!!AYET_API_KEY&&process.env.AYET_CALLBACK_ENABLED!=='false';
+// اختياري: تقييد placement/adslot إن ضُبطا في البيئة بعد موافقة ayeT.
+const AYET_PLACEMENT_IDENTIFIER=process.env.AYET_PLACEMENT_IDENTIFIER||'';
+const AYET_ADSLOT_ID=process.env.AYET_ADSLOT_ID||'';
 const DB_FILE=path.join(__dirname,'data.json');
 const DAILY_EARN_CAP=100;              // حد الكسب اليومي: 100 كوينز
 const REFERRAL_OWNER_COINS=5;          // صاحب الرابط
 const REFERRAL_FRIEND_COINS=3;         // الصديق الداخل بالرابط
 const REFERRAL_DAILY_LIMIT=10;         // أقصى إحالات جديدة يوميًا لصاحب الرابط
 const REFERRAL_ACTIVITY_REQUIRED=15;   // نشاط حقيقي مؤكد من شبكة إعلانات/مهام
+// العجلة: حتى 3 لفات يوميًا، كل لفة بعد 5 إعلانات/أنشطة مؤكدة منفصلة لها
+// (اللفة الأولى عند 5 اليوم، والثانية عند 10، والثالثة عند 15)، والجائزة 2 كوينز ثابتة داخل حد 100.
+// لا تُستهلك اللفة لو شرط النشاط غير مكتمل أو حد اليوم لا يكفي الجائزة كاملة.
+const WHEEL_MAX_SPINS_PER_DAY=3;
+const WHEEL_ACTIVITY_PER_SPIN=5;
+const WHEEL_PRIZE_COINS=2;
+// هدية اليوم: مرة يوميًا بعد نشاط مؤكد واحد على الأقل في اليوم، داخل حد 100،
+// بسلسلة أيام متتالية 1،1،2،2،3،4،5 ثم تعيد من الأول. لا تعتمد على أي متغير بيئة للمبلغ.
+const DAILY_GIFT_ACTIVITY_REQUIRED_TODAY=1;
+const DAILY_GIFT_STREAK_REWARDS=[1,1,2,2,3,4,5];
 let db;
 function save(){fs.writeFileSync(DB_FILE,JSON.stringify(db,null,2));}
 // التحقق من اكتمال الكتالوج: لازم carriers موجودة وكل شركة عندها باقات
@@ -40,14 +75,53 @@ if(!db||typeof db!=='object'){
 }
 function cairoDay(d){return new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Cairo',year:'numeric',month:'2-digit',day:'2-digit'}).format(d||new Date());}
 function ensureAccountFields(a){
-  if(typeof a.coins!=='number')a.coins=0;
-  if(typeof a.pendingCoins!=='number')a.pendingCoins=0;
+  if(typeof a.coins!=='number'||!Number.isFinite(a.coins))a.coins=0;
+  a.coins=Math.max(0,Math.floor(a.coins));
+  if(typeof a.pendingCoins!=='number'||!Number.isFinite(a.pendingCoins))a.pendingCoins=0;
+  a.pendingCoins=Math.max(0,Math.floor(a.pendingCoins));
   if(typeof a.referrals!=='number')a.referrals=0;
   if(typeof a.phoneVerified!=='boolean')a.phoneVerified=false;
   if(typeof a.confirmedActivity!=='number')a.confirmedActivity=0;
   if(typeof a.dailyEarned!=='number')a.dailyEarned=0;
   if(!a.dailyEarnedDate)a.dailyEarnedDate=cairoDay();
+  // معرّف نشاط ثابت غير سري يربط callbacks بالحساب بدل إرسال رقم الهاتف للشبكات.
+  // الأمان من توقيع الشبكة، وليس من سرية هذا المعرّف. يُولّد مرة واحدة للحسابات القديمة والجديدة.
+  if(!a.activityId||typeof a.activityId!=='string')a.activityId='JOACT-'+crypto.randomBytes(12).toString('hex');
+  if(typeof a.coinDebt!=='number'||!Number.isFinite(a.coinDebt))a.coinDebt=0;
+  a.coinDebt=Math.max(0,Math.floor(a.coinDebt));
+  if(typeof a.activityToday!=='number'||!Number.isFinite(a.activityToday))a.activityToday=0;
+  a.activityToday=Math.max(0,Math.floor(a.activityToday));
+  if(!a.activityTodayDate)a.activityTodayDate=cairoDay();
+  if(typeof a.wheelSpinsToday!=='number'||!Number.isFinite(a.wheelSpinsToday))a.wheelSpinsToday=0;
+  a.wheelSpinsToday=Math.max(0,Math.floor(a.wheelSpinsToday));
+  if(!a.wheelDate)a.wheelDate=cairoDay();
+  if(!a.dailyGiftDate)a.dailyGiftDate='';
+  // موضع آخر هدية يومية داخل دورة 7 أيام (0 = لم يستلم بعد بالسلسلة الجديدة).
+  if(typeof a.dailyGiftStreak!=='number'||!Number.isFinite(a.dailyGiftStreak))a.dailyGiftStreak=0;
+  a.dailyGiftStreak=Math.max(0,Math.min(DAILY_GIFT_STREAK_REWARDS.length,Math.floor(a.dailyGiftStreak)));
   return a;
+}
+function accountByActivityId(id){return Object.values(db.accounts).find(a=>a.activityId===id);}
+// اليوم السابق لتاريخ YYYY-MM-DD بتقويم القاهرة (حساب تقويمي بحت على نص التاريخ).
+function previousDay(day){
+  const t=Date.parse(String(day||'')+'T12:00:00Z');
+  if(!Number.isFinite(t))return '';
+  return new Date(t-24*60*60*1000).toISOString().slice(0,10);
+}
+// موضع هدية اليوم التالية في السلسلة: يكمل فقط لو آخر استلام كان أمس،
+// ويعيد من الأول بعد اليوم السابع أو لو فات يوم من غير استلام.
+function nextDailyGiftStreak(acc,today){
+  if(acc.dailyGiftDate===previousDay(today)&&acc.dailyGiftStreak>=1&&acc.dailyGiftStreak<DAILY_GIFT_STREAK_REWARDS.length)
+    return acc.dailyGiftStreak+1;
+  return 1;
+}
+function resetDailyCounters(acc){
+  ensureAccountFields(acc);
+  const today=cairoDay();
+  if(acc.dailyEarnedDate!==today){acc.dailyEarnedDate=today;acc.dailyEarned=0;}
+  if(acc.activityTodayDate!==today){acc.activityTodayDate=today;acc.activityToday=0;}
+  if(acc.wheelDate!==today){acc.wheelDate=today;acc.wheelSpinsToday=0;}
+  return today;
 }
 Object.values(db.accounts).forEach(ensureAccountFields);
 // ترحيل آمن: إحالة معلقة قديمة من غير حقول المعلقة الجديدة تتحول لمعلقة ظاهرة 3/5 مرة واحدة
@@ -73,14 +147,38 @@ function referralsToday(ownerCode){
   const today=cairoDay();
   return Object.values(db.accounts).filter(a=>a.referredBy===ownerCode&&a.referralCreatedDate===today).length;
 }
-function creditWithinDailyCap(acc,amount){
-  ensureAccountFields(acc);
-  const today=cairoDay();
-  if(acc.dailyEarnedDate!==today){acc.dailyEarnedDate=today;acc.dailyEarned=0;}
+// منح كوينز صحيحة فقط داخل حد 100 يوميًا (بتوقيت القاهرة).
+// أي دين داخلي من reversal سابق يُسدّد أولًا من المنحة، فلا يصبح الرصيد سالبًا ولا تُمنح كوينز فوق الدين.
+// pendingCoins لا تُخصم إلا عند فتح الإحالة نفسها (fromReferralPending)، حتى لا يمحو نشاطٌ آخر كوينز الإحالة المعلقة من العرض.
+function creditWithinDailyCap(acc,amount,fromReferralPending){
+  resetDailyCounters(acc);
+  const requested=Math.max(0,Math.floor(Number(amount)||0));
   const room=Math.max(0,DAILY_EARN_CAP-acc.dailyEarned);
-  const credited=Math.min(room,amount);
-  acc.coins+=credited;acc.dailyEarned+=credited;acc.pendingCoins=Math.max(0,acc.pendingCoins-credited);
+  const credited=Math.min(room,requested);
+  const debtPaid=Math.min(acc.coinDebt,credited);
+  acc.coinDebt-=debtPaid;
+  acc.coins+=credited-debtPaid;
+  acc.dailyEarned+=credited;
+  if(fromReferralPending)acc.pendingCoins=Math.max(0,acc.pendingCoins-credited);
   return credited;
+}
+function dailyRoom(acc){resetDailyCounters(acc);return Math.max(0,DAILY_EARN_CAP-acc.dailyEarned);}
+// نشاط مؤكد فقط: يُستدعى بعد التحقق من توقيع الشبكة/سرّها وبعد إثبات الرقم، لا من العميل.
+function recordConfirmedActivity(acc,count){
+  resetDailyCounters(acc);
+  const n=Math.max(0,Math.floor(Number(count)||0));
+  acc.confirmedActivity+=n;acc.activityToday+=n;
+  return n;
+}
+// خصم reversal آمن: من الرصيد المتاح أولًا، والباقي دين داخلي يُخصم من منح مستقبلية. الرصيد لا ينزل تحت صفر.
+function debitForReversal(acc,amount){
+  ensureAccountFields(acc);
+  const requested=Math.max(0,Math.floor(Number(amount)||0));
+  const fromBalance=Math.min(acc.coins,requested);
+  acc.coins-=fromBalance;
+  const toDebt=requested-fromBalance;
+  acc.coinDebt+=toDebt;
+  return {debited:fromBalance,debtAdded:toDebt};
 }
 // فتح الإحالة: فقط بعد إثبات الرقم + (نشاط مؤكد كفاية أو أول طلب مدفوع مؤكد). الباقي بسبب حد اليوم يفضل معلق.
 function tryUnlockReferral(friend){
@@ -90,9 +188,9 @@ function tryUnlockReferral(friend){
   const owner=accountByRef(friend.referredBy);
   let changed=false;
   const friendDue=friend.referralPendingFriendCoins||0;
-  if(friendDue>0){const c=creditWithinDailyCap(friend,friendDue);friend.referralPendingFriendCoins=friendDue-c;changed=changed||c>0;}
+  if(friendDue>0){const c=creditWithinDailyCap(friend,friendDue,true);friend.referralPendingFriendCoins=friendDue-c;changed=changed||c>0;}
   const ownerDue=friend.referralPendingOwnerCoins||0;
-  if(owner&&ownerDue>0){const c=creditWithinDailyCap(owner,ownerDue);friend.referralPendingOwnerCoins=ownerDue-c;changed=changed||c>0;}
+  if(owner&&ownerDue>0){const c=creditWithinDailyCap(owner,ownerDue,true);friend.referralPendingOwnerCoins=ownerDue-c;changed=changed||c>0;}
   if((friend.referralPendingFriendCoins||0)<=0&&(friend.referralPendingOwnerCoins||0)<=0){
     friend.referralPending=false;friend.referralUnlockedAt=new Date().toISOString();
     if(owner&&!friend.referralCounted){owner.referrals=(owner.referrals||0)+1;friend.referralCounted=true;}
@@ -121,11 +219,141 @@ function tryAttachDeferred(friend){
   attachReferral(friend,owner);return true;
 }
 function escapeHtml(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+function rawQuery(req){const i=String(req.url||'').indexOf('?');return i===-1?'':String(req.url).slice(i+1);}
+function isIntegerString(s){return /^-?\d+$/.test(String(s||'').trim());}
+// ---------- AdMob rewarded SSV ----------
+// صيغة الربط المطلوبة من التطبيق عند عرض الإعلان المكافئ:
+//   user_id     = account.activityId
+//   custom_data = account.activityId + ':' + account.deviceId
+// بذلك يرتبط callback بالحساب وبالجهاز المسجل، ولا يُقبل ادعاء من العميل وحده.
+let admobKeysCache={at:0,keys:{}};
+function fetchAdmobKeysFrom(url,redirectsLeft){
+  return new Promise((resolve,reject)=>{
+    const local=url.hostname==='127.0.0.1'||url.hostname==='localhost';
+    if(url.protocol!=='https:'&&!(local&&url.protocol==='http:'))return reject(new Error('ADMOB_SSV_KEYS_URL must be https'));
+    const lib=url.protocol==='https:'?https:http;
+    const request=lib.get(url,{timeout:5000,headers:{Accept:'application/json'}},resp=>{
+      if([301,302,307,308].includes(resp.statusCode)&&resp.headers.location&&(redirectsLeft===undefined||redirectsLeft>0)){
+        resp.resume();
+        let next;try{next=new URL(resp.headers.location,url);}catch(e){return reject(e);}
+        const nextLocal=next.hostname==='127.0.0.1'||next.hostname==='localhost';
+        if(next.protocol!=='https:'&&!(nextLocal&&next.protocol==='http:'))return reject(new Error('admob keys redirect must be https'));
+        // إعادة الجلب من عنوان التحويل مع الحفاظ على نفس قيود البروتوكول
+        return resolve(fetchAdmobKeysFrom(next,redirectsLeft-1));
+      }
+      let data='';
+      resp.on('data',c=>{data+=c;if(data.length>1024*1024)request.destroy(new Error('admob keys too large'));});
+      resp.on('end',()=>{
+        if(resp.statusCode!==200)return reject(new Error('admob keys HTTP '+resp.statusCode));
+        try{
+          const parsed=JSON.parse(data);const keys={};
+          for(const k of(parsed.keys||[])){
+            if(k&&k.keyId!==undefined&&(k.pem||k.base64)){
+              keys[String(k.keyId)]=k.pem||('-----BEGIN PUBLIC KEY-----\n'+String(k.base64).replace(/(.{64})/g,'$1\n')+'\n-----END PUBLIC KEY-----');
+            }
+          }
+          if(!Object.keys(keys).length)return reject(new Error('admob keys empty'));
+          admobKeysCache={at:Date.now(),keys};resolve(keys);
+        }catch(e){reject(e);}
+      });
+    });
+    request.on('timeout',()=>request.destroy(new Error('admob keys timeout')));
+    request.on('error',reject);
+  });
+}
+async function admobPublicKey(keyId){
+  const age=Date.now()-admobKeysCache.at;
+  if(age<12*60*60*1000&&admobKeysCache.keys[String(keyId)])return admobKeysCache.keys[String(keyId)]; // أقل من حد Google الأقصى 24 ساعة
+  if(age<5*60*1000&&admobKeysCache.at)return null; // مفتاح غير معروف: لا نعيد الجلب مع كل محاولة
+  let url;try{url=new URL(ADMOB_SSV_KEYS_URL);}catch(e){throw new Error('invalid ADMOB_SSV_KEYS_URL');}
+  const keys=await fetchAdmobKeysFrom(url,3);
+  return keys[String(keyId)]||null;
+}
+// تحقق كامل قدر الإمكان بدون مكتبات: المحتوى الموقّع هو query string الخام قبل &signature= بالضبط،
+// وsignature وkey_id آخر معاملين بهذا الترتيب، والتوقيع ECDSA/SHA-256 بصيغة DER وترميز base64url.
+async function verifyAdmobSsv(req){
+  const q=rawQuery(req);
+  const marker='&signature=';
+  const sigAt=q.indexOf(marker);
+  if(sigAt<=0)throw new Error('missing signature');
+  const signedContent=q.slice(0,sigAt);
+  const tail=q.slice(sigAt+marker.length);
+  const keyMarker='&key_id=';
+  const keyAt=tail.indexOf(keyMarker);
+  if(keyAt<=0)throw new Error('missing key_id');
+  const signature=tail.slice(0,keyAt);
+  const keyId=tail.slice(keyAt+keyMarker.length);
+  if(!/^\d+$/.test(keyId)||tail.slice(keyAt+keyMarker.length).includes('&'))throw new Error('invalid key_id position');
+  if(!/^[A-Za-z0-9_-]+={0,2}$/.test(signature))throw new Error('invalid signature encoding');
+  const pem=await admobPublicKey(keyId);
+  if(!pem)throw new Error('unknown key_id');
+  const sigBytes=Buffer.from(signature.replace(/-/g,'+').replace(/_/g,'/'),'base64');
+  const ok=crypto.verify('sha256',Buffer.from(signedContent,'utf8'),{key:pem,dsaEncoding:'der'},sigBytes);
+  if(!ok)throw new Error('signature mismatch');
+  // القيم تُقرأ فقط من المحتوى الذي تم التحقق من توقيعه.
+  const params={};
+  for(const pair of signedContent.split('&')){
+    const eq=pair.indexOf('=');if(eq===-1)continue;
+    const name=decodeURIComponent(pair.slice(0,eq).replace(/\+/g,' '));
+    if(Object.prototype.hasOwnProperty.call(params,name))throw new Error('duplicate parameter');
+    params[name]=decodeURIComponent(pair.slice(eq+1).replace(/\+/g,' '));
+  }
+  params.key_id=keyId;
+  return params;
+}
+// ---------- ayeT-Studios Offerwall S2S ----------
+// رابط callback الذي يُضبط في ayeT لاحقًا (أسماء المعاملات كما هي هنا):
+//   https://<server>/api/ayet/callback?external_identifier={external_identifier}&transaction_id={transaction_id}
+//     &callback_type={callback_type}&is_chargeback={is_chargeback}&currency_amount={currency_amount}
+//     &payout_usd={payout_usd}&adslot_id={adslot_id}&placement_identifier={placement_identifier}
+//     &currency_identifier={currency_identifier}&custom_1={custom_1}&is_sandbox={is_sandbox}
+// التطبيق يمرّر external_identifier=account.activityId، واختياريًا custom_1=deviceId.
+// التوقيع: header X-Ayetstudios-Security-Hash = HMAC-SHA256 بالمفتاح، على query بعد ترتيب الأسماء
+// بايت-بايت وإعادة ترميزها بقواعد PHP urlencode (مسافة +، و* و~ تُرمّز). نرفض الأسماء المكررة/غير المدعومة.
+function ayetDecode(text){
+  const bytes=[];
+  for(let i=0;i<text.length;i++){
+    const pair=text.slice(i+1,i+3);
+    if(text[i]==='%'&&/^[0-9A-Fa-f]{2}$/.test(pair)){bytes.push(parseInt(pair,16));i+=2;}
+    else bytes.push(text[i]==='+'?0x20:text.charCodeAt(i));
+  }
+  return Buffer.from(bytes);
+}
+function ayetEncode(bytes){
+  let out='';
+  for(const byte of bytes){
+    const ch=String.fromCharCode(byte);
+    if(/^[A-Za-z0-9._-]$/.test(ch))out+=ch;
+    else if(byte===0x20)out+='+';
+    else out+='%'+byte.toString(16).toUpperCase().padStart(2,'0');
+  }
+  return out;
+}
+function verifyAyetCallback(req){
+  if(!AYET_API_KEY)return null;
+  const signature=String(req.headers['x-ayetstudios-security-hash']||'');
+  if(!/^[0-9a-f]{64}$/.test(signature))return null;
+  const q=rawQuery(req);
+  if(!/^[\x21-\x7E]*$/.test(q))return null;
+  const pairs=new Map(),values={};
+  for(const part of q.split('&')){
+    if(part==='')continue;
+    const eq=part.indexOf('=');
+    const key=ayetDecode(eq===-1?part:part.slice(0,eq)).toString('latin1');
+    const valueBytes=ayetDecode(eq===-1?'':part.slice(eq+1));
+    if(!/^[A-Za-z0-9_-]+$/.test(key)||pairs.has(key))return null;
+    pairs.set(key,key+'='+ayetEncode(valueBytes));
+    values[key]=valueBytes.toString('utf8');
+  }
+  const canonical=[...pairs.keys()].sort().map(k=>pairs.get(k)).join('&');
+  const expected=crypto.createHmac('sha256',AYET_API_KEY).update(canonical).digest();
+  return crypto.timingSafeEqual(expected,Buffer.from(signature,'hex'))?values:null;
+}
 const server=http.createServer(async(req,res)=>{
   const u=new URL(req.url,'http://x');const p=u.pathname;
   if(req.method==='OPTIONS')return send(res,200,{});
   try{
-    if(p==='/api/health')return send(res,200,{ok:true,app:'JO Data',online:onlineCount()});
+    if(p==='/api/health')return send(res,200,{ok:true,app:'JO Data',online:onlineCount(),admobAppId:ADMOB_APP_ID,admobRewardedAdUnitId:ADMOB_REWARDED_AD_UNIT_ID,admobSsvEnabled:ADMOB_SSV_ENABLED,ayetCallbackEnabled:AYET_CALLBACK_ENABLED,dailyGiftConfigured:true,dailyGiftStreakRewards:DAILY_GIFT_STREAK_REWARDS,wheelMaxSpinsPerDay:WHEEL_MAX_SPINS_PER_DAY,wheelActivityPerSpin:WHEEL_ACTIVITY_PER_SPIN,wheelPrizeCoins:WHEEL_PRIZE_COINS});
     // الكتالوج: باقات + عروض + أكواد — قابل للتحديث من لوحة المالك
     if(p==='/api/catalog'&&req.method==='GET'){const since=+u.searchParams.get('since')||0;if(since>=(db.catalog.version||0))return send(res,200,{version:db.catalog.version,unchanged:true});return send(res,200,db.catalog);}
     if(p==='/api/catalog'&&req.method==='PUT'){if(!isOwner(req))return send(res,401,{error:'unauthorized'});
@@ -169,10 +397,188 @@ const server=http.createServer(async(req,res)=>{
       const tx=String(b.transactionId||'').trim();
       if(!a||!tx)return send(res,400,{error:'phone and transactionId required'});
       if(db.activityTransactions[tx])return send(res,200,{ok:true,duplicate:true,account:a});
+      ensureAccountFields(a);
+      // قبل إثبات الرقم لا يُحتسب نشاط ولا تُفتح إحالة، وتُسجّل المعاملة حتى لا تُعاد بعد الإثبات.
+      if(!a.phoneVerified){
+        db.activityTransactions[tx]={phone:a.phone,count:0,type:String(b.type||'activity'),status:'rejected_phone_not_verified',at:new Date().toISOString()};
+        save();return send(res,200,{ok:true,credited:false,reason:'phone_not_verified',account:a});
+      }
       const count=Math.max(1,Math.min(100,parseInt(b.count,10)||1));
-      ensureAccountFields(a);a.confirmedActivity+=count;
-      db.activityTransactions[tx]={phone:a.phone,count,type:String(b.type||'activity'),at:new Date().toISOString()};
+      recordConfirmedActivity(a,count);
+      db.activityTransactions[tx]={phone:a.phone,count,type:String(b.type||'activity'),status:'confirmed',at:new Date().toISOString()};
       tryUnlockReferral(a);save();return send(res,200,{ok:true,account:a});}
+    // AdMob rewarded SSV: GET من Google فقط بعد تفعيل صريح. لا كوينز من العميل، ولا قبل إثبات الرقم.
+    if(p==='/api/admob/ssv'&&req.method==='GET'){
+      if(!ADMOB_SSV_ENABLED)return send(res,503,{ok:false,error:'admob ssv not enabled'});
+      let params;
+      try{params=await verifyAdmobSsv(req);}
+      catch(e){return send(res,403,{ok:false,error:'invalid ssv callback'});}
+      const tx=String(params.transaction_id||'').trim();
+      if(!tx)return send(res,400,{ok:false,error:'transaction_id required'});
+      const txKey='admob:'+tx;
+      if(db.activityTransactions[txKey])return send(res,200,{ok:true,duplicate:true});
+      const record=(status,extra)=>{db.activityTransactions[txKey]=Object.assign({source:'admob',transactionId:tx,status,at:new Date().toISOString()},extra||{});save();};
+      if(String(params.ad_unit||'')!==ADMOB_REWARDED_AD_UNIT_ID&&String(params.ad_unit||'')!==ADMOB_REWARDED_AD_UNIT_NUMERIC_ID){
+        record('rejected_ad_unit',{adUnit:String(params.ad_unit||'')});
+        return send(res,200,{ok:true,credited:false,reason:'ad_unit_mismatch'});
+      }
+      if(ADMOB_REWARD_ITEM&&String(params.reward_item||'')!==ADMOB_REWARD_ITEM){
+        record('rejected_reward_item',{rewardItem:String(params.reward_item||'')});
+        return send(res,200,{ok:true,credited:false,reason:'reward_item_mismatch'});
+      }
+      const ts=Number(params.timestamp);
+      if(!Number.isFinite(ts)||ts>Date.now()+5*60*1000||ts<Date.now()-ADMOB_SSV_MAX_AGE_MS){
+        record('rejected_timestamp',{timestamp:String(params.timestamp||'')});
+        return send(res,200,{ok:true,credited:false,reason:'timestamp_out_of_range'});
+      }
+      if(!isIntegerString(params.reward_amount)||Number(params.reward_amount)<=0){
+        record('rejected_reward_amount',{rewardAmount:String(params.reward_amount||'')});
+        return send(res,200,{ok:true,credited:false,reason:'reward_amount_not_positive_integer'});
+      }
+      const userId=String(params.user_id||'').trim();
+      const customData=String(params.custom_data||'').trim();
+      const sep=customData.indexOf(':');
+      const customActivityId=sep>0?customData.slice(0,sep):'';
+      const customDeviceId=sep>0?customData.slice(sep+1):'';
+      const acc=accountByActivityId(userId);
+      if(!acc||customActivityId!==userId||!customDeviceId||customDeviceId!==acc.deviceId){
+        record('rejected_account_device',{userId});
+        return send(res,200,{ok:true,credited:false,reason:'account_device_mismatch'});
+      }
+      ensureAccountFields(acc);
+      if(!acc.phoneVerified){
+        record('rejected_phone_not_verified',{phone:acc.phone});
+        return send(res,200,{ok:true,credited:false,reason:'phone_not_verified'});
+      }
+      const requested=Math.min(Number(params.reward_amount),ADMOB_MAX_COINS_PER_CALLBACK);
+      const credited=creditWithinDailyCap(acc,requested,false);
+      recordConfirmedActivity(acc,1);
+      record('confirmed',{phone:acc.phone,requestedCoins:requested,creditedCoins:credited,rewardAmount:Number(params.reward_amount),adUnit:String(params.ad_unit||'')});
+      tryUnlockReferral(acc);save();
+      return send(res,200,{ok:true,credited:credited>0,creditedCoins:credited,requestedCoins:requested});
+    }
+    // ayeT Offerwall S2S: GET موقّع HMAC. بدون سر في البيئة يظل 501 ولا تُخترع مفاتيح.
+    if(p==='/api/ayet/callback'&&req.method==='GET'){
+      if(!AYET_CALLBACK_ENABLED)return send(res,501,{ok:false,error:'ayet callback not linked yet'});
+      const params=verifyAyetCallback(req);
+      if(!params)return send(res,403,{ok:false,error:'invalid signature'});
+      const tx=String(params.transaction_id||'').trim();
+      const externalId=String(params.external_identifier||'').trim();
+      if(!tx||!externalId)return send(res,400,{ok:false,error:'transaction_id and external_identifier required'});
+      const isChargeback=params.is_chargeback==='1'||String(params.callback_type||'')==='chargeback'||tx.startsWith('r-');
+      const callbackType=String(params.callback_type||(isChargeback?'chargeback':'conversion'));
+      const txKey='ayet:'+tx;
+      if(db.activityTransactions[txKey])return send(res,200,{ok:true,duplicate:true});
+      const record=(status,extra)=>{db.activityTransactions[txKey]=Object.assign({source:'ayet',transactionId:tx,callbackType,status,at:new Date().toISOString()},extra||{});save();};
+      // إشعارات أحداث بلا مكافأة لا تمنح ولا تحجب conversion لاحقًا بنفس الرقم: تُسجّل بمفتاح منفصل.
+      if(!isChargeback&&callbackType!=='conversion'){
+        const eventKey='ayet-event:'+tx+':'+callbackType;
+        if(!db.activityTransactions[eventKey])db.activityTransactions[eventKey]={source:'ayet',transactionId:tx,callbackType,status:'event_only',at:new Date().toISOString()};
+        save();return send(res,200,{ok:true,credited:false,reason:'event_only'});
+      }
+      if(params.is_sandbox==='1'){
+        record('sandbox_ignored',{externalIdentifier:externalId});
+        return send(res,200,{ok:true,credited:false,reason:'sandbox'});
+      }
+      if(AYET_PLACEMENT_IDENTIFIER&&String(params.placement_identifier||'')!==AYET_PLACEMENT_IDENTIFIER){
+        record('rejected_placement',{externalIdentifier:externalId});
+        return send(res,200,{ok:true,credited:false,reason:'placement_mismatch'});
+      }
+      if(AYET_ADSLOT_ID&&String(params.adslot_id||'')!==AYET_ADSLOT_ID){
+        record('rejected_adslot',{externalIdentifier:externalId});
+        return send(res,200,{ok:true,credited:false,reason:'adslot_mismatch'});
+      }
+      const acc=accountByActivityId(externalId)||db.accounts[externalId];
+      if(!acc){
+        record('rejected_unknown_account',{externalIdentifier:externalId});
+        return send(res,200,{ok:true,credited:false,reason:'unknown_account'});
+      }
+      ensureAccountFields(acc);
+      if(params.custom_1&&String(params.custom_1)!==acc.deviceId){
+        record('rejected_device',{phone:acc.phone});
+        return send(res,200,{ok:true,credited:false,reason:'device_mismatch'});
+      }
+      const rawAmount=Number(params.currency_amount);
+      if(!Number.isFinite(rawAmount)||rawAmount===0){
+        record('rejected_amount',{phone:acc.phone,currencyAmount:String(params.currency_amount||'')});
+        return send(res,200,{ok:true,credited:false,reason:'invalid_currency_amount'});
+      }
+      if(isChargeback){
+        // reversal: الرقم الأصلي بدون r- إن وُجد. نخصم ما مُنح فعلًا فقط، لا مبلغًا لم يُمنح بسبب الحد/الإثبات.
+        const originalId=tx.startsWith('r-')?tx.slice(2):tx;
+        const original=db.activityTransactions['ayet:'+originalId];
+        let toReverse;
+        if(original&&original.status==='confirmed'&&typeof original.creditedCoins==='number')toReverse=original.creditedCoins;
+        else if(original)toReverse=0;
+        else toReverse=Math.floor(Math.abs(rawAmount));
+        if(original&&original.phone&&original.phone!==acc.phone){
+          record('rejected_reversal_account_mismatch',{phone:acc.phone,originalTransactionId:originalId});
+          return send(res,200,{ok:true,credited:false,reason:'reversal_account_mismatch'});
+        }
+        const result=debitForReversal(acc,toReverse);
+        if(original&&original.status==='confirmed')original.status='reversed';
+        record('reversal_confirmed',{phone:acc.phone,originalTransactionId:originalId,reversedCoins:toReverse,debitedCoins:result.debited,debtAdded:result.debtAdded,currencyAmount:rawAmount});
+        save();
+        return send(res,200,{ok:true,reversed:true,reversedCoins:toReverse,debitedCoins:result.debited,debtAdded:result.debtAdded,balance:acc.coins,coinDebt:acc.coinDebt});
+      }
+      if(rawAmount<0){
+        record('rejected_amount',{phone:acc.phone,currencyAmount:rawAmount});
+        return send(res,200,{ok:true,credited:false,reason:'invalid_currency_amount'});
+      }
+      if(!acc.phoneVerified){
+        record('rejected_phone_not_verified',{phone:acc.phone,currencyAmount:rawAmount});
+        return send(res,200,{ok:true,credited:false,reason:'phone_not_verified'});
+      }
+      // currency_amount كما ضبطه المالك في ayeT بعملة الكوينز؛ الكسر لا يُمنح، والصحيح فقط داخل حد اليوم.
+      const requested=Math.floor(rawAmount);
+      if(requested<=0){
+        record('rejected_amount_below_one_coin',{phone:acc.phone,currencyAmount:rawAmount});
+        return send(res,200,{ok:true,credited:false,reason:'amount_below_one_coin'});
+      }
+      const credited=creditWithinDailyCap(acc,requested,false);
+      recordConfirmedActivity(acc,1);
+      record('confirmed',{phone:acc.phone,requestedCoins:requested,creditedCoins:credited,currencyAmount:rawAmount,payoutUsd:String(params.payout_usd||'')});
+      tryUnlockReferral(acc);save();
+      return send(res,200,{ok:true,credited:credited>0,creditedCoins:credited,requestedCoins:requested});
+    }
+    // العجلة وهدية اليوم من الخادم فقط، داخل حد 100 يوميًا، وبعد إثبات الرقم وربط الجهاز.
+    // النشاط المؤكد يأتي من callbacks الشبكات/المهام فقط؛ ادعاء العميل وحده لا يفتح أيًا منهما.
+    if((p==='/api/rewards/wheel'||p==='/api/rewards/daily-gift')&&req.method==='POST'){
+      const b=await body(req);
+      const acc=db.accounts[String(b.phone||'').trim()];
+      if(!acc)return send(res,404,{error:'account not found'});
+      ensureAccountFields(acc);const today=resetDailyCounters(acc);
+      if(!b.deviceId||String(b.deviceId)!==acc.deviceId)return send(res,403,{error:'device mismatch'});
+      if(!acc.phoneVerified)return send(res,403,{error:'phone not verified'});
+      if(p==='/api/rewards/daily-gift'){
+        // مرة واحدة يوميًا، وبعد نشاط مؤكد في اليوم نفسه. أي رفض لا يستهلك هدية اليوم ولا يقدّم السلسلة.
+        if(acc.dailyGiftDate===today)
+          return send(res,409,{error:'daily gift already claimed',dailyGiftStreak:acc.dailyGiftStreak,account:acc});
+        if(acc.activityToday<DAILY_GIFT_ACTIVITY_REQUIRED_TODAY)
+          return send(res,403,{error:'confirmed activity required',requiredActivityToday:DAILY_GIFT_ACTIVITY_REQUIRED_TODAY,activityToday:acc.activityToday,dailyGiftStreak:acc.dailyGiftStreak,account:acc});
+        const streak=nextDailyGiftStreak(acc,today);
+        const reward=DAILY_GIFT_STREAK_REWARDS[streak-1];
+        if(dailyRoom(acc)<reward)
+          return send(res,409,{error:'daily cap reached',rewardCoins:reward,dailyGiftStreak:acc.dailyGiftStreak,account:acc});
+        const credited=creditWithinDailyCap(acc,reward,false);
+        acc.dailyGiftDate=today;acc.dailyGiftStreak=streak;save();
+        return send(res,200,{ok:true,rewardCoins:reward,creditedCoins:credited,dailyGiftStreak:streak,nextStreakRewardCoins:DAILY_GIFT_STREAK_REWARDS[streak%DAILY_GIFT_STREAK_REWARDS.length],account:acc});
+      }
+      // العجلة: حتى 3 لفات، وكل لفة تحتاج 5 أنشطة مؤكدة منفصلة خاصة بها اليوم
+      // (الأولى عند 5، والثانية عند 10، والثالثة عند 15). الجائزة 2 ثابتة.
+      // أي رفض (شرط ناقص/حد ممتلئ/لفات خلصت) لا يستهلك لفة.
+      const spinsToday=acc.wheelSpinsToday;
+      if(spinsToday>=WHEEL_MAX_SPINS_PER_DAY)
+        return send(res,409,{error:'wheel spins finished today',prizeCoins:WHEEL_PRIZE_COINS,spinsToday,spinsRemaining:0,activityToday:acc.activityToday,account:acc});
+      const requiredActivityToday=(spinsToday+1)*WHEEL_ACTIVITY_PER_SPIN;
+      if(acc.activityToday<requiredActivityToday)
+        return send(res,403,{error:'confirmed activity required',prizeCoins:WHEEL_PRIZE_COINS,requiredActivityToday,activityToday:acc.activityToday,activityRemaining:requiredActivityToday-acc.activityToday,spinsToday,spinsRemaining:WHEEL_MAX_SPINS_PER_DAY-spinsToday,account:acc});
+      if(dailyRoom(acc)<WHEEL_PRIZE_COINS)
+        return send(res,409,{error:'daily cap reached',prizeCoins:WHEEL_PRIZE_COINS,requiredActivityToday,activityToday:acc.activityToday,spinsToday,spinsRemaining:WHEEL_MAX_SPINS_PER_DAY-spinsToday,account:acc});
+      const credited=creditWithinDailyCap(acc,WHEEL_PRIZE_COINS,false);
+      acc.wheelSpinsToday+=1;save();
+      return send(res,200,{ok:true,prize:WHEEL_PRIZE_COINS,prizeCoins:WHEEL_PRIZE_COINS,creditedCoins:credited,spinsToday:acc.wheelSpinsToday,spinsRemaining:WHEEL_MAX_SPINS_PER_DAY-acc.wheelSpinsToday,activityToday:acc.activityToday,nextRequiredActivityToday:acc.wheelSpinsToday<WHEEL_MAX_SPINS_PER_DAY?(acc.wheelSpinsToday+1)*WHEEL_ACTIVITY_PER_SPIN:null,account:acc});
+    }
     // الطلبات: تصل للمالك في لوحة التحكم
     if(p==='/api/orders'&&req.method==='POST'){const b=await body(req);
       const o={id:'MRJ-'+crypto.randomBytes(3).toString('hex').toUpperCase(),phone:b.phone||'',carrier:b.carrier||'',bundle:b.bundle||'',price:b.price||0,payWith:b.payWith||'cash',status:'pending',createdAt:new Date().toISOString()};

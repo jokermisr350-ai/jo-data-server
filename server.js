@@ -59,7 +59,7 @@ const server=http.createServer(async(req,res)=>{
       if(b.status==='rejected'&&r.status==='pending'&&db.accounts[r.phone])db.accounts[r.phone].coins+=r.coins;
       r.status=b.status||r.status;save();return send(res,200,{redemption:r});}
     if(p==='/api/redemptions'&&req.method==='GET'){if(!isOwner(req))return send(res,401,{error:'unauthorized'});return send(res,200,{redemptions:db.redemptions});}
-    if(p==='/admin'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});return res.end(fs.readFileSync(path.join(__dirname,'public','admin.html')));}
+    if(p==='/admin'){const adminPaths=[path.join(__dirname,'admin.html'),path.join(__dirname,'public','admin.html')];const adminFile=adminPaths.find(f=>fs.existsSync(f));if(!adminFile)return send(res,404,{error:'admin.html not found'});res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});return res.end(fs.readFileSync(adminFile));}
     send(res,404,{error:'not found'});
   }catch(e){send(res,500,{error:String(e)});}
 });

@@ -1,0 +1,20 @@
+<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>لوحة تحكم JO Data 👑</title>
+<style>body{font-family:sans-serif;background:#2a0209;color:#fff2d9;padding:20px}input,textarea,button{padding:10px;border-radius:10px;border:1px solid #f2b33d;background:#161e27;color:#fff}button{background:#f2b33d;color:#111;font-weight:bold;cursor:pointer}pre{background:#161e27;padding:12px;border-radius:10px;overflow:auto;direction:ltr;text-align:left}textarea{width:100%;height:220px;direction:ltr;text-align:left}</style></head>
+<body><h1>لوحة تحكم JO Data 👑</h1>
+<p>كلمة سر المالك (OWNER_TOKEN): <input id="tok" type="password"> <button onclick="loadAll()">عرض الطلبات والاستبدالات</button></p>
+<h2>الطلبات</h2><pre id="orders">—</pre>
+<h2>طلبات استبدال الكوينز</h2><pre id="reds">—</pre>
+<h2>تحديث الأكواد والباقات والعروض (JSON)</h2>
+<textarea id="cat"></textarea><br><button onclick="saveCat()">حفظ ونشر لكل العملاء</button> <span id="msg"></span>
+<script>
+const H=()=>({Authorization:'Bearer '+document.getElementById('tok').value,'Content-Type':'application/json'});
+async function loadAll(){
+  document.getElementById('orders').textContent=JSON.stringify(await(await fetch('/api/orders',{headers:H()})).json(),null,2);
+  document.getElementById('reds').textContent=JSON.stringify(await(await fetch('/api/redemptions',{headers:H()})).json(),null,2);
+}
+fetch('/api/catalog').then(r=>r.json()).then(c=>document.getElementById('cat').value=JSON.stringify(c,null,2));
+async function saveCat(){
+  const r=await fetch('/api/catalog',{method:'PUT',headers:H(),body:document.getElementById('cat').value});
+  document.getElementById('msg').textContent=r.ok?'اتنشر ✓':'خطأ: تأكد من كلمة السر';
+}
+</script></body></html>

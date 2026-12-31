@@ -160,12 +160,7 @@ label{font-weight:700}
     <!-- شراء الكوينز -->
     <section id="tab-coinBuy" class="card hidden" aria-labelledby="coinBuyTitle">
       <h2 id="coinBuyTitle">طلبات شراء الكوينز</h2>
-      <div class="warn">
-        <strong>القسم ده مش مفعّل لسه:</strong>
-        السيرفر الحالي ما فيهوش مسار لطلبات شراء الكوينز (لا قائمة ولا موافقة/رفض)،
-        فاللوحة مش هتعرض أزرار وهمية. أول ما المسار يضاف للسيرفر، القسم ده يتربط بيه.
-      </div>
-      <p class="muted">ملحوظة: طلبات الباقات المدفوعة بالكوينز بتظهر في قسم «الطلبات» ومكتوب عليها نوع الدفع: كوينز.</p>
+      <p class="muted">طلبات شحن الكوينز بتظهر في قسم «الطلبات» ومكتوب عليها «شحن كوينز» وعدد الكوينز. تأكيد الطلب بيضيف الكوينز لحساب العميل، وإلغاء طلب مؤكد بيخصمها تاني لو الرصيد يكفي. ما تأكدش غير بعد ما تتأكد إن التحويل وصلك فعلًا.</p>
     </section>
 
     <!-- الحسابات -->
@@ -318,8 +313,14 @@ function runAction(fn){
 
 /* ===== تحميل البيانات ===== */
 function loadAll(silent){
-  return Promise.all([api('/api/orders'),api('/api/redemptions'),api('/api/accounts')])
-  .then(function(rs){
+  // تحميل متسلسل يقف عند أول رفض، عشان غلطة باسورد واحدة ما تتحسبش 3 محاولات قفل.
+  return api('/api/orders').then(function(r1){
+    if(!r1.ok)return [r1];
+    return api('/api/redemptions').then(function(r2){
+      if(!r2.ok)return [r1,r2];
+      return api('/api/accounts').then(function(r3){return [r1,r2,r3];});
+    });
+  }).then(function(rs){
     var bad=rs.filter(function(r){return !r.ok;})[0];
     if(bad){toast(errText(bad,'البيانات'),'err');return false;}
     state.orders=Array.isArray(rs[0].data.orders)?rs[0].data.orders:[];
@@ -370,6 +371,10 @@ function orderSummaryLines(o,verb){
     'نوع الدفع: '+(o.payWith==='coins'?('كوينز ('+(o.coinsHeld||0)+' كوينز محجوزة)'):'نقدي/تحويل'),
     'كود التتبع: '+(o.id||'—'),
     'الحالة الحالية: '+(STATUS[o.status]||o.status||'—')];
+  if(o.customerName)lines.push('اسم العميل: '+o.customerName);
+  if(o.paymentMethod)lines.push('طريقة الدفع: '+o.paymentMethod);
+  if(o.note)lines.push('ملاحظة العميل: '+o.note);
+  if(o.type==='coin-topup')lines.push('ده طلب شحن كوينز: التأكيد بيضيف '+(o.packCoins||0)+' كوينز لحساب العميل، وإلغاء المؤكد بيخصمها. ما تأكدش غير بعد وصول التحويل فعلًا.');
   if(o.payWith==='coins')lines.push('ملحوظة: إلغاء/رفض طلب الكوينز بيرجّع الكوينز المحجوزة للعميل مرة واحدة.');
   return lines;
 }
@@ -402,10 +407,14 @@ function renderOrders(){
     left.appendChild(document.createTextNode('  '));left.appendChild(el('span','code',o.id||''));
     head.appendChild(left);head.appendChild(statusPill(o.status));card.appendChild(head);
     var g=el('div','grid');
-    field(g,'الشركة',CARRIERS[String(o.carrier||'').toLowerCase()]||o.carrier);
+    field(g,'الشركة',o.type==='coin-topup'?'شحن كوينز':(CARRIERS[String(o.carrier||'').toLowerCase()]||o.carrier));
     field(g,'الباقة',o.bundle);
     field(g,'السعر',money(o.price));
     field(g,'نوع الدفع',o.payWith==='coins'?('كوينز ('+(o.coinsHeld||0)+' محجوزة'+(o.coinsRefunded?' — رجعت للعميل':'')+')'):'نقدي/تحويل');
+    if(o.type==='coin-topup')field(g,'شحن كوينز',(o.packCoins||0)+' كوينز');
+    if(o.customerName)field(g,'اسم العميل',o.customerName);
+    if(o.paymentMethod)field(g,'طريقة الدفع',o.paymentMethod);
+    if(o.note)field(g,'ملاحظة العميل',o.note);
     field(g,'وقت الطلب',fmtTime(o.createdAt));
     field(g,'كود التتبع',o.id,'code');
     card.appendChild(g);

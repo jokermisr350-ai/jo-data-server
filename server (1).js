@@ -115,7 +115,7 @@ function save(){
     // لا نوقع الطلب ولا نمسح شيئًا؛ نصرخ في اللوج ونظهر الحالة في /api/health.
     console.error('CRITICAL: data save failed, in-memory state may be lost on restart:',e);
     storageStatus='save-error';
-    return false;
+    const err=new Error('storage unavailable');err.statusCode=503;throw err;
   }
 }
 // قبل أي تعديل على البيانات: نتأكد إن مجلد البيانات قابل للكتابة فعلًا.
@@ -135,7 +135,7 @@ function storageReady(){
     if(storageStatus!=='save-error')
       console.error('CRITICAL: data directory not writable, mutations blocked:',e.message);
     storageStatus='save-error';
-    return false;
+    const err=new Error('storage unavailable');err.statusCode=503;throw err;
   }
   if(storageStatus==='save-error')return save();
   return true;
@@ -295,6 +295,7 @@ if(catalogBasicError(db.catalog)){
   if(seedCatalog){db.catalog=seedCatalog;console.log('Catalog restored from seed, version '+seedCatalog.version);}
   else db.catalog=emptyCatalog();
 }else if(seedCatalog&&(seedCatalog.version||0)>(db.catalog.version||0)){
+  db.catalogBackup={catalog:db.catalog,savedAt:new Date().toISOString(),reason:'seed-upgrade'};
   db.catalog=seedCatalog;
   console.log('Catalog restored from seed, version '+seedCatalog.version);
 }
@@ -384,7 +385,7 @@ for(const a of Object.values(db.accounts)){
     a.referralPendingRecorded=true;
   }
 }
-save();
+try{save();}catch(e){console.error('WARNING: initial save failed, storageStatus='+storageStatus);}
 // ---------- HTTP helpers ----------
 function corsHeaders(req){
   const origin=req&&req.headers&&req.headers.origin;
@@ -1009,7 +1010,15 @@ const server=http.createServer(async(req,res)=>{
       if(rateLimitedKey('register-phone:'+phone,30,60*60*1000))return send(req,res,429,{error:'too many requests'});
       const existing=findAccount(phone);
       if(existing){
-        if(existing.deviceId!==deviceId)return send(req,res,409,{error:'account already registered on another device'});
+        if(!existing.deviceId){
+          // بعد فك ربط المالك: أول جهاز جديد يُربط بالحساب، ويظل الرقم غير مثبت حتى يعيد المالك إثباته.
+          if(Object.values(db.accounts).some(a=>a!==existing&&a.deviceId===deviceId))
+            return send(req,res,409,{error:'device already registered'});
+          existing.deviceId=deviceId;
+          existing.deviceReboundAt=new Date().toISOString();
+          existing.phoneVerified=false;existing.deviceVerified=false;existing.verified=false;existing.verifiedAt='';
+          save();
+        }else if(existing.deviceId!==deviceId)return send(req,res,409,{error:'account already registered on another device'});
         const a=ensureAccountFields(existing);
         let changedExisting=tryAttachDeferred(a);
         changedExisting=tryUnlockReferral(a)||changedExisting;

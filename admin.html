@@ -40,6 +40,9 @@ button.info{background:var(--info);color:var(--info-t);border-color:#6ea8dd}
 nav.tabs{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 4px}
 nav.tabs button{background:var(--card2);color:var(--text)}
 nav.tabs button[aria-selected="true"]{background:linear-gradient(135deg,var(--gold2),var(--gold));color:#3a050b}
+.status-filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.status-filters button{background:var(--card2);color:var(--text);padding:9px 14px}
+.status-filters button[aria-pressed="true"]{background:linear-gradient(135deg,var(--gold2),var(--gold));color:#3a050b}
 .badge{display:inline-block;min-width:24px;text-align:center;padding:0 7px;border-radius:999px;
   background:var(--danger);color:#fff;font-size:13px;font-weight:800;margin-inline-start:6px}
 .summary{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0}
@@ -119,15 +122,15 @@ label{font-weight:700}
     <section id="tab-orders" class="card" aria-labelledby="ordersTitle">
       <h2 id="ordersTitle">طلبات الباقات</h2>
       <div class="row">
-        <label for="orderFilter">الحالة</label>
-        <select id="orderFilter">
-          <option value="pending">معلقة (محتاجة قرار)</option>
-          <option value="all">الكل</option>
-          <option value="confirmed">مؤكدة</option>
-          <option value="done">تم تنفيذها</option>
-          <option value="cancelled">ملغية</option>
-          <option value="rejected">مرفوضة</option>
-        </select>
+        <span class="status-label" id="orderFilterLabel">الحالة</span>
+        <div class="status-filters" id="orderFilter" role="group" aria-labelledby="orderFilterLabel">
+          <button type="button" data-filter="pending" aria-pressed="true">معلقة (محتاجة قرار)</button>
+          <button type="button" data-filter="all" aria-pressed="false">الكل</button>
+          <button type="button" data-filter="confirmed" aria-pressed="false">مؤكدة</button>
+          <button type="button" data-filter="done" aria-pressed="false">تم تنفيذها</button>
+          <button type="button" data-filter="cancelled" aria-pressed="false">ملغية</button>
+          <button type="button" data-filter="rejected" aria-pressed="false">مرفوضة</button>
+        </div>
         <input id="orderSearch" type="search" placeholder="بحث برقم العميل أو كود التتبع">
       </div>
       <div id="ordersList"></div>
@@ -139,15 +142,15 @@ label{font-weight:700}
       <h2 id="redsTitle">طلبات استبدال الكوينز برصيد</h2>
       <p class="muted small">20 كوينز = 1 جنيه. الرفض بيرجّع الكوينز المحجوزة للعميل تلقائيًا من السيرفر.</p>
       <div class="row">
-        <label for="redFilter">الحالة</label>
-        <select id="redFilter">
-          <option value="pending">معلقة (محتاجة قرار)</option>
-          <option value="all">الكل</option>
-          <option value="approved">معتمدة</option>
-          <option value="done">تم تنفيذها</option>
-          <option value="cancelled">ملغية</option>
-          <option value="rejected">مرفوضة</option>
-        </select>
+        <span class="status-label" id="redFilterLabel">الحالة</span>
+        <div class="status-filters" id="redFilter" role="group" aria-labelledby="redFilterLabel">
+          <button type="button" data-filter="pending" aria-pressed="true">معلقة (محتاجة قرار)</button>
+          <button type="button" data-filter="all" aria-pressed="false">الكل</button>
+          <button type="button" data-filter="approved" aria-pressed="false">معتمدة</button>
+          <button type="button" data-filter="done" aria-pressed="false">تم تنفيذها</button>
+          <button type="button" data-filter="cancelled" aria-pressed="false">ملغية</button>
+          <button type="button" data-filter="rejected" aria-pressed="false">مرفوضة</button>
+        </div>
         <input id="redSearch" type="search" placeholder="بحث برقم العميل أو الكود">
       </div>
       <div id="redsList"></div>
@@ -224,7 +227,7 @@ label{font-weight:700}
 <script>
 'use strict';
 /* ===== الحالة: التوكن في ذاكرة الصفحة فقط، ولا يُخزَّن في المتصفح إطلاقًا ===== */
-var state={token:'',orders:[],redemptions:[],accounts:[],busy:false,catalogDirty:false};
+var state={token:'',orders:[],redemptions:[],accounts:[],busy:false,catalogDirty:false,orderFilter:'pending',redFilter:'pending'};
 var CARRIERS={vodafone:'فودافون',etisalat:'اتصالات',orange:'أورانج',we:'WE'};
 var STATUS={pending:'معلق ⏳',confirmed:'مؤكد ✅',approved:'معتمد ✅',done:'تم التنفيذ ✔️',cancelled:'ملغي ❌',rejected:'مرفوض ❌'};
 
@@ -386,7 +389,7 @@ function changeOrderStatus(o,next,verb,danger){
   });
 }
 function renderOrders(){
-  var f=$('orderFilter').value,q=$('orderSearch').value;
+  var f=state.orderFilter,q=$('orderSearch').value;
   var list=state.orders.filter(function(o){
     return (f==='all'||o.status===f)&&matchesSearch(q,o);
   });
@@ -444,7 +447,7 @@ function changeRedStatus(r,next,verb,danger,extraLine){
   });
 }
 function renderReds(){
-  var f=$('redFilter').value,q=$('redSearch').value;
+  var f=state.redFilter,q=$('redSearch').value;
   var list=state.redemptions.filter(function(r){
     return (f==='all'||r.status===f)&&matchesSearch(q,r);
   });
@@ -669,8 +672,22 @@ $('catReloadBtn').addEventListener('click',function(){
 $('catCheckBtn').addEventListener('click',function(){checkCatalog(true);});
 $('catPublishBtn').addEventListener('click',publishCatalog);
 $('cat').addEventListener('input',function(){state.catalogDirty=true;});
-['orderFilter','orderSearch'].forEach(function(id){$(id).addEventListener('input',renderOrders);});
-['redFilter','redSearch'].forEach(function(id){$(id).addEventListener('input',renderReds);});
+function bindStatusFilters(containerId,stateKey,render){
+  var box=$(containerId);
+  box.querySelectorAll('button[data-filter]').forEach(function(btn){
+    btn.addEventListener('click',function(){
+      state[stateKey]=btn.getAttribute('data-filter');
+      box.querySelectorAll('button[data-filter]').forEach(function(b){
+        b.setAttribute('aria-pressed',b===btn?'true':'false');
+      });
+      render();
+    });
+  });
+}
+bindStatusFilters('orderFilter','orderFilter',renderOrders);
+bindStatusFilters('redFilter','redFilter',renderReds);
+$('orderSearch').addEventListener('input',renderOrders);
+$('redSearch').addEventListener('input',renderReds);
 ['accFilter','accSearch'].forEach(function(id){$(id).addEventListener('input',renderAccounts);});
 document.querySelectorAll('nav.tabs button[data-tab]').forEach(function(btn){
   btn.addEventListener('click',function(){

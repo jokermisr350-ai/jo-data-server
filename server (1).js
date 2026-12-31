@@ -118,6 +118,38 @@ function save(){
     return false;
   }
 }
+// قبل أي تعديل على البيانات: نتأكد إن مجلد البيانات قابل للكتابة فعلًا.
+// لو التخزين واقع (volume مفصول/ممتلئ/غير قابل للكتابة) نرفض التعديل بـ503
+// بدل ما نقول للعميل «نجح» والبيانات تضيع مع أول إعادة تشغيل.
+// لو رجع التخزين، نحفظ الحالة الحالية في الذاكرة أولًا ثم نكمل.
+function storageReady(){
+  const dir=path.dirname(DB_FILE);
+  const probe=path.join(dir,'.write-probe-'+process.pid+'-'+crypto.randomBytes(4).toString('hex'));
+  try{
+    fs.mkdirSync(dir,{recursive:true});
+    const fd=fs.openSync(probe,'w');
+    try{fs.writeSync(fd,'ok');fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+    fs.unlinkSync(probe);
+  }catch(e){
+    try{fs.unlinkSync(probe);}catch(_){}
+    if(storageStatus!=='save-error')
+      console.error('CRITICAL: data directory not writable, mutations blocked:',e.message);
+    storageStatus='save-error';
+    return false;
+  }
+  if(storageStatus==='save-error')return save();
+  return true;
+}
+// الطلب كما يراه العميل: من غير معرّف الجهاز الداخلي، ومن غير كشف هل الرقم مسجل حساب كوينز
+// (طلب كاش سريع من غير تسجيل لا يجب أن يتحول لأداة فحص تسجيل أي رقم).
+function publicOrder(o){
+  if(!isPlainObject(o))return o;
+  const copy=Object.assign({},o);
+  delete copy.deviceId;
+  delete copy.registered;
+  delete copy.accountPhone;
+  return copy;
+}
 function hasDangerousKey(value,depth){
   if(!value||typeof value!=='object'||(depth||0)>12)return false;
   if(Array.isArray(value))return value.some(v=>hasDangerousKey(v,(depth||0)+1));
@@ -424,7 +456,8 @@ function safeEqual(a,b){
 function isOwner(req){return !!OWNER_TOKEN&&safeEqual(req.headers.authorization||'','Bearer '+OWNER_TOKEN);}
 // توحيد أرقام الموبايل المصرية: بادئات 010/011/012/015 فقط، و+20 والمسافات والأرقام العربية لا تصنع حسابًا آخر.
 function normalizePhone(value){
-  let x=String(value||'').trim()
+  if(typeof value!=='string'&&typeof value!=='number')return '';
+  let x=String(value).trim()
     .replace(/[٠-٩]/g,d=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
     .replace(/[۰-۹]/g,d=>String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
     .replace(/[\s\-()]/g,'');
@@ -443,7 +476,8 @@ function findAccount(value){
   return Object.values(db.accounts).find(a=>normalizePhone(a.phone)===phone)||null;
 }
 function validDeviceId(value){
-  const deviceId=String(value||'').trim();
+  if(typeof value!=='string')return '';
+  const deviceId=value.trim();
   if(!deviceId||deviceId.length>128||DANGEROUS_KEYS.has(deviceId))return '';
   return deviceId;
 }
@@ -518,6 +552,10 @@ const ownerAuthByIp=new Map();
 let ownerGlobalFails={start:0,count:0};
 async function requireOwner(req,res){
   if(!OWNER_TOKEN){send(req,res,401,{error:'unauthorized'});return false;}
+  // طلب من غير توكن أصلًا ليس محاولة تخمين: 401 فوري من غير عدّ ولا قفل،
+  // وإلا قفلت طلبات مجهولة (فحص/مسح) لوحة المالك على IP مشترك (CGNAT) حتى بالتوكن الصحيح.
+  // التخمين الحقيقي لازم يبعت Authorization، فهو وحده الذي يُعدّ ويُقفل.
+  if(!req.headers.authorization){send(req,res,401,{error:'unauthorized'});return false;}
   const ip=clientIp(req),now=Date.now();
   let st=ownerAuthByIp.get(ip);
   if(st&&st.lockUntil<=now&&now-st.lastFailAt>60*60*1000){ownerAuthByIp.delete(ip);st=null;}
@@ -603,6 +641,17 @@ function tryUnlockReferral(friend){
   }
   return changed;
 }
+// باقي كوينز صاحب الرابط لو اتحجزت بحد اليوم: إعادة محاولة عند فتح صاحب الرابط حسابه،
+// وإلا فضلت معلقة لحد ما الصديق نفسه يعمل نشاط/طلب جديد.
+function tryUnlockReferralsForOwner(owner){
+  if(!owner||!owner.refCode)return false;
+  let changed=false;
+  for(const a of Object.values(db.accounts)){
+    if(a.referralPending&&String(a.referredBy||'').toUpperCase()===String(owner.refCode).toUpperCase())
+      changed=tryUnlockReferral(a)||changed;
+  }
+  return changed;
+}
 function attachReferral(friend,owner){
   friend.referredBy=owner.refCode;
   friend.referralPending=true;
@@ -653,7 +702,8 @@ function newRedemptionId(){return newCode('RDM-',new Set(db.redemptions.map(r=>r
 function idempotencyKeyOf(req,b){
   const raw=b.idempotencyKey!==undefined?b.idempotencyKey:(b.idempotency_key!==undefined?b.idempotency_key:req.headers['idempotency-key']);
   if(raw===undefined||raw===null||raw==='')return '';
-  const key=String(raw).trim();
+  if(typeof raw!=='string')return null;
+  const key=raw.trim();
   if(key.length<8||key.length>128)return null; // موجود لكن غير صالح
   return key;
 }
@@ -702,9 +752,10 @@ function findBundleInCarrier(carrierKey,bundleInput){
 // الشركة اختيارية فقط لو اسم الباقة فريد في الكتالوج كله (توافق الشحن السريع)، ولو ذُكرت لازم تطابق.
 function lookupOrderBundle(b){
   const bundleInput=b.bundle!==undefined?b.bundle:(b.bundleName!==undefined?b.bundleName:b.bundleId);
-  if(bundleInput===undefined||String(bundleInput).trim()==='')
+  if(bundleInput===undefined||(typeof bundleInput!=='string'&&typeof bundleInput!=='number')||String(bundleInput).trim()==='')
     return {error:'bundle required',status:400};
-  const carrierInput=b.carrier!==undefined?String(b.carrier).trim():'';
+  if(b.carrier!==undefined&&typeof b.carrier!=='string')return {error:'unknown carrier',status:400};
+  const carrierInput=b.carrier!==undefined?b.carrier.trim():'';
   let carrierKey=carrierInput?resolveCarrierKey(carrierInput):null;
   if(carrierInput&&!carrierKey)return {error:'unknown carrier',status:400};
   let bundle=null;
@@ -889,6 +940,12 @@ const server=http.createServer(async(req,res)=>{
     catch(e){return send(req,res,400,{error:'invalid url'});}
     const p=u.pathname;
     if(req.method==='OPTIONS')return send(req,res,200,{});
+    // أي طلب بيعدّل بيانات (أو callback بيمنح كوينز) لازم التخزين يكون شغال الأول،
+    // وإلا 503 صريح والعميل/الشركة يعيدوا المحاولة بدل نجاح وهمي يضيع.
+    const mutating=(req.method==='POST'||req.method==='PUT')&&p!=='/api/presence'
+      ||p==='/api/admob/ssv'||p==='/api/ayet/callback';
+    if(mutating&&!storageReady())
+      return send(req,res,503,{ok:false,error:'التخزين مش متاح دلوقتي، جرّب تاني بعد شوية',code:'storage_unavailable'});
     if(p==='/api/health')return send(req,res,200,{ok:true,app:'JO Data',online:onlineCount(),storage:storageStatus,catalogVersion:db.catalog.version||0,admobAppId:ADMOB_APP_ID,admobRewardedAdUnitId:ADMOB_REWARDED_AD_UNIT_ID,admobSsvEnabled:ADMOB_SSV_ENABLED,ayetCallbackEnabled:AYET_CALLBACK_ENABLED,dailyGiftConfigured:true,dailyGiftStreakRewards:DAILY_GIFT_STREAK_REWARDS,wheelMaxSpinsPerDay:WHEEL_MAX_SPINS_PER_DAY,wheelActivityPerSpin:WHEEL_ACTIVITY_PER_SPIN,wheelPrizeCoins:WHEEL_PRIZE_COINS});
     // الكتالوج: باقات + عروض + أكواد — قابل للتحديث من لوحة المالك مع نسخة احتياطية وإمكانية رجوع
     if(p==='/api/catalog'&&req.method==='GET'){
@@ -954,13 +1011,16 @@ const server=http.createServer(async(req,res)=>{
       if(existing){
         if(existing.deviceId!==deviceId)return send(req,res,409,{error:'account already registered on another device'});
         const a=ensureAccountFields(existing);
-        if(tryAttachDeferred(a)||tryUnlockReferral(a))save();
+        let changedExisting=tryAttachDeferred(a);
+        changedExisting=tryUnlockReferral(a)||changedExisting;
+        changedExisting=tryUnlockReferralsForOwner(a)||changedExisting;
+        if(changedExisting)save();
         return send(req,res,200,{account:publicAccount(a),existing:true});
       }
       if(Object.values(db.accounts).some(a=>a.deviceId===deviceId))return send(req,res,409,{error:'device already registered'});
-      const acc=ensureAccountFields({phone,deviceId,name:String(b.name||'').trim().slice(0,80),coins:0,pendingCoins:0,refCode:newRefCode(),referrals:0,phoneVerified:false,confirmedActivity:0,createdAt:new Date().toISOString()});
+      const acc=ensureAccountFields({phone,deviceId,name:(typeof b.name==='string'?b.name.trim().slice(0,80):''),coins:0,pendingCoins:0,refCode:newRefCode(),referrals:0,phoneVerified:false,confirmedActivity:0,createdAt:new Date().toISOString()});
       let referralStatus='none';
-      const code=String(b.ref||'').trim().toUpperCase();
+      const code=typeof b.ref==='string'?b.ref.trim().toUpperCase():'';
       if(code){
         const owner=accountByRef(code);
         if(!owner||code===acc.refCode.toUpperCase()||owner.phone===phone||owner.deviceId===deviceId)referralStatus='invalid';
@@ -984,7 +1044,10 @@ const server=http.createServer(async(req,res)=>{
       // رد موحّد: لا يُكشف من الرقم وحده هل الحساب مسجل
       if(!a||!deviceId||a.deviceId!==deviceId)return send(req,res,404,{error:'not found'});
       ensureAccountFields(a);
-      if(tryAttachDeferred(a)||tryUnlockReferral(a))save();
+      let changedAccount=tryAttachDeferred(a);
+      changedAccount=tryUnlockReferral(a)||changedAccount;
+      changedAccount=tryUnlockReferralsForOwner(a)||changedAccount;
+      if(changedAccount)save();
       return send(req,res,200,{account:publicAccount(a)});
     }
     // إثبات الرقم: اعتماد المالك حاليًا فقط (لا يُضبط تلقائيًا من العميل)
@@ -1319,7 +1382,8 @@ const server=http.createServer(async(req,res)=>{
       if(rateLimited(req,'rewards',600,60*60*1000)||rateLimitedKey('rewards-phone:'+phone+':'+clientIp(req),60,60*60*1000))
         return send(req,res,429,{error:'too many requests'});
       const acc=findAccount(phone);
-      if(!acc||!b.deviceId||String(b.deviceId)!==acc.deviceId)return send(req,res,404,{error:'account not found'});
+      const rewardDeviceId=validDeviceId(b.deviceId);
+      if(!acc||!rewardDeviceId||rewardDeviceId!==acc.deviceId)return send(req,res,404,{error:'account not found'});
       ensureAccountFields(acc);const today=resetDailyCounters(acc);
       if(!isVerified(acc))return send(req,res,403,{error:'phone not verified'});
       if(p==='/api/rewards/daily-gift'){
@@ -1357,7 +1421,7 @@ const server=http.createServer(async(req,res)=>{
         return send(req,res,429,{error:'too many requests'});
       if(!phone)return send(req,res,400,{error:'invalid egyptian mobile number'});
       // نوع الدفع قائمة بيضاء بالضبط: cash أو coins فقط.
-      const payWith=String(b.payWith||'cash');
+      const payWith=b.payWith===undefined?'cash':b.payWith;
       if(payWith!=='cash'&&payWith!=='coins')return send(req,res,400,{error:'invalid payWith'});
       const idemKey=idempotencyKeyOf(req,b);
       if(idemKey===null)return send(req,res,400,{error:'invalid idempotencyKey'});
@@ -1389,7 +1453,7 @@ const server=http.createServer(async(req,res)=>{
         const previousIdem=idempotencyLookup(idemScope,idemKey);
         if(previousIdem){
           const previousOrder=db.orders.find(o=>o.id===previousIdem.refId);
-          if(previousOrder)return send(req,res,200,{order:previousOrder,duplicate:true});
+          if(previousOrder)return send(req,res,200,{order:publicOrder(previousOrder),duplicate:true});
         }
         const pendingForPhone=db.orders.filter(o=>o.phone===phone&&o.status==='pending').length;
         if(pendingForPhone>=10)
@@ -1406,12 +1470,7 @@ const server=http.createServer(async(req,res)=>{
         db.orders.unshift(o);
         idempotencyRecord(idemScope,idemKey,'order',o.id,phone);
         save();
-        return send(req,res,201,{order:o});
-      }
-      const previousIdem=idempotencyLookup(idemScope,idemKey);
-      if(previousIdem){
-        const previousOrder=db.orders.find(o=>o.id===previousIdem.refId);
-        if(previousOrder)return send(req,res,200,{order:previousOrder,duplicate:true});
+        return send(req,res,201,{order:publicOrder(o)});
       }
       const lookup=lookupOrderBundle(b);
       if(lookup.error)return send(req,res,lookup.status||400,{error:lookup.error,code:lookup.code||undefined});
@@ -1419,12 +1478,22 @@ const server=http.createServer(async(req,res)=>{
       const account=findAccount(phone);
       let coinsHeld=0;
       if(payWith==='coins'){
-        if(!account||!b.deviceId||String(b.deviceId)!==account.deviceId)
+        const orderDeviceId=validDeviceId(b.deviceId);
+        if(!account||!orderDeviceId||orderDeviceId!==account.deviceId)
           return send(req,res,403,{error:'registered device required'});
         ensureAccountFields(account);
         if(!isVerified(account))
           return send(req,res,403,{error:'لازم إثبات رقمك الأول قبل الطلب بالكوينز',code:'phone_not_verified'});
         coinsHeld=Math.ceil(price*20); // 20 كوينز = 1 جنيه
+      }
+      // idempotency بعد التحقق من الباقة وجهاز/إثبات طلب الكوينز: معرفة الرقم والمفتاح وحدهما
+      // لا ترجع طلب كوينز لجهاز غلط. فحص الرصيد بعدها حتى التكرار يرجع الطلب الأصلي لا خطأ رصيد.
+      const previousIdem=idempotencyLookup(idemScope,idemKey);
+      if(previousIdem){
+        const previousOrder=db.orders.find(o=>o.id===previousIdem.refId);
+        if(previousOrder)return send(req,res,200,{order:publicOrder(previousOrder),duplicate:true});
+      }
+      if(payWith==='coins'){
         if(coinsHeld<=0||account.coins<coinsHeld)return send(req,res,400,{error:'insufficient coins'});
       }else{
         // حد طلبات معلقة لكل رقم ضد إغراق قائمة المالك (الشحن السريع بدون حساب يفضل شغال)
@@ -1446,7 +1515,7 @@ const server=http.createServer(async(req,res)=>{
       db.orders.unshift(o);
       idempotencyRecord(idemScope,idemKey,'order',o.id,phone);
       save();
-      return send(req,res,201,{order:o});
+      return send(req,res,201,{order:publicOrder(o)});
     }
     if(p==='/api/orders'&&req.method==='GET'){
       if(!(await requireOwner(req,res)))return;
@@ -1530,7 +1599,8 @@ const server=http.createServer(async(req,res)=>{
       if(rateLimited(req,'redeem',600,60*60*1000)||rateLimitedKey('redeem-phone:'+phone+':'+clientIp(req),60,60*60*1000))
         return send(req,res,429,{error:'too many requests'});
       const a=findAccount(phone);
-      if(!a||!b.deviceId||String(b.deviceId)!==a.deviceId)return send(req,res,404,{error:'account not found'});
+      const redeemDeviceId=validDeviceId(b.deviceId);
+      if(!a||!redeemDeviceId||redeemDeviceId!==a.deviceId)return send(req,res,404,{error:'account not found'});
       ensureAccountFields(a);
       const idemKey=idempotencyKeyOf(req,b);
       if(idemKey===null)return send(req,res,400,{error:'invalid idempotencyKey'});
@@ -1542,8 +1612,8 @@ const server=http.createServer(async(req,res)=>{
       }
       if(!isVerified(a))
         return send(req,res,403,{error:'لازم إثبات رقمك الأول قبل استبدال الكوينز',code:'phone_not_verified'});
-      const coins=Number(b.coins);
-      if(!Number.isInteger(coins)||coins<100||coins>2000||coins%100!==0||a.coins<coins)
+      const coins=b.coins;
+      if(typeof coins!=='number'||!Number.isInteger(coins)||coins<100||coins>2000||coins%100!==0||a.coins<coins)
         return send(req,res,400,{error:'invalid coins'});
       // حد الاستبدال اليومي 100 جنيه (2000 كوينز) شامل المعلق والمعتمد اليوم؛ المرفوض/الملغي لا يُحسب
       const today=cairoDay();
@@ -1570,7 +1640,8 @@ const server=http.createServer(async(req,res)=>{
       const id=String(b.id!==undefined?b.id:(b.redemptionId||'')).trim();
       const r=id?db.redemptions.find(x=>x.id===id):null;
       // رد موحّد لأي اختلاف: حساب/جهاز/استبدال غير مطابق لا يكشف شيئًا
-      if(!a||!b.deviceId||String(b.deviceId)!==a.deviceId||!r||normalizePhone(r.phone)!==normalizePhone(a.phone))
+      const cancelDeviceId=validDeviceId(b.deviceId);
+      if(!a||!cancelDeviceId||cancelDeviceId!==a.deviceId||!r||normalizePhone(r.phone)!==normalizePhone(a.phone))
         return send(req,res,404,{error:'not found'});
       ensureAccountFields(a);
       if(r.status==='cancelled'&&r.coinsRefunded)

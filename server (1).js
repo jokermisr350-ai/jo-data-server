@@ -73,8 +73,8 @@ const CATALOG_SEED_FILE=process.env.CATALOG_SEED_FILE||path.join(__dirname,'cata
 // آلية الإصدار الثابتة: مع كل نسخة جديدة استبدل jo-data.apk وحدّث الرقمين دول
 // في نفس الـCommit/الرفع؛ بعد نشر Railway تُعلن تلقائيًا من /api/app-version
 // برابط الدومين، وتعرضها لوحة المالك للقراءة فقط من غير حفظ يدوي.
-const HOSTED_APK_VERSION_CODE=49;
-const HOSTED_APK_VERSION_NAME='5.8';
+const HOSTED_APK_VERSION_CODE=50;
+const HOSTED_APK_VERSION_NAME='5.9';
 const HOSTED_APK_PATHS=[path.join(__dirname,'jo-data.apk'),path.join(__dirname,'public','jo-data.apk')];
 function hostedApkFile(){return HOSTED_APK_PATHS.find(f=>{try{return fs.statSync(f).isFile();}catch(e){return false;}})||'';}
 const CORS_ALLOWED_ORIGINS=String(process.env.CORS_ALLOWED_ORIGINS||'').split(',').map(s=>s.trim()).filter(Boolean);
@@ -198,6 +198,11 @@ function catalogBasicError(c){
     if(!isPlainObject(car))return 'الكتالوج ناقص: شركة '+k+' غير موجودة — غالبًا اللصق اتقطع';
     if(!Array.isArray(car.bundles)||!car.bundles.length)
       return 'الكتالوج ناقص: باقات '+k+' فاضية — غالبًا اللصق اتقطع، انسخ الملف كله وحاول تاني';
+    for(const bun of car.bundles){
+      if(!isPlainObject(bun)||typeof bun.name!=='string'||!bun.name.trim()||
+         typeof bun.price!=='number'||!Number.isFinite(bun.price)||bun.price<=0)
+        return 'الكتالوج فيه باقة مشوهة في '+k+' (اسم/سعر غير صالح)';
+    }
   }
   return null;
 }
@@ -213,6 +218,28 @@ function catalogPublishError(c){
   // حتى لا يصل العميل سعر مخفض لا يغطيه هامش الموزع.
   if(c.discountPercent!==undefined&&c.discountPercent!==0)
     return 'discountPercent لازم يكون 0: الأسعار رسمية من غير خصم';
+  // إعدادات الكتالوج يقدر التطبيق يقرأها (رقم واتساب/تحويل/خصم/هدية ترحيبية):
+  // لا لصق كتالوج من مصدر غلط يغيّر رقم الدعم/التحويل عن رقم محمد أو يعمل خصمًا.
+  if(c.settings!==undefined){
+    if(!isPlainObject(c.settings))return 'settings لازم يكون كائنًا';
+    const st=c.settings;
+    for(const f of ['discountPercent','bundleDiscountPercent']){
+      if(st[f]!==undefined&&Number(st[f])!==0)
+        return 'settings.'+f+' لازم يكون 0: الأسعار رسمية من غير خصم';
+    }
+    for(const f of ['whatsappNumber','walletNumber']){
+      if(st[f]!==undefined&&String(st[f]).replace(/[\s\-()]/g,'').replace(/^\+20/,'0').replace(/^0020/,'0')!=='01122164070')
+        return 'settings.'+f+' لازم يكون رقم JO Data الرسمي 01122164070';
+    }
+    if(st.welcomeBonusCoins!==undefined&&Number(st.welcomeBonusCoins)!==WELCOME_GIFT_COINS)
+      return 'settings.welcomeBonusCoins لازم يكون '+WELCOME_GIFT_COINS+' زي السيرفر';
+    if(st.appLink!==undefined&&st.appLink!==''&&!validHttpsUrl(st.appLink))
+      return 'settings.appLink لازم يكون رابط https صحيحًا أو فاضيًا';
+    for(const [f,v] of Object.entries(st)){
+      if(typeof v==='string'&&v.length>1000)return 'settings.'+f+' طويل جدًا';
+      if(v&&typeof v==='object')return 'settings.'+f+' لازم يكون قيمة بسيطة';
+    }
+  }
   for(const field of ['announcement','note']){
     if(c[field]!==undefined&&(typeof c[field]!=='string'||c[field].length>1000))
       return field+' لازم يكون نصًا لا يزيد عن 1000 حرف';
@@ -241,6 +268,10 @@ function catalogPublishError(c){
       }
       // الباقات المدفوعة بلا أكواد تفعيل: JO Data يشحن للعميل، والأكواد مكانها
       // offers/freeCodes فقط. الكتالوج عام (/api/catalog) فأي كود هنا يتسرب للجميع.
+      for(const f of ['discountPercent','bundleDiscountPercent','discount']){
+        if(bun[f]!==undefined&&Number(bun[f])!==0)
+          return 'باقة «'+nameKey+'» فيها '+f+': الأسعار رسمية من غير خصم';
+      }
       if(typeof bun.activationCode==='string'&&bun.activationCode.trim())
         return 'باقة «'+nameKey+'» فيها activationCode: الأكواد في العروض والأكواد المجانية بس، مش في الباقات المدفوعة';
       for(const [field,value] of Object.entries(bun)){
@@ -347,6 +378,49 @@ db.idempotency=nullProtoMap(db.idempotency);
 db.welcomeGiftDevices=nullProtoMap(db.welcomeGiftDevices);
 if(!isPlainObject(db.catalogBackup)||!isPlainObject(db.catalogBackup.catalog))db.catalogBackup=null;
 db.appUpdate=normalizeAppUpdate(db.appUpdate);
+// بيانات مشوهة الشكل (JSON سليم لكن قيم null/نصوص مكان كائنات) لا توقّع السيرفر:
+// نرمي العناصر غير الصالحة فقط ونصلح رقم الحساب من مفتاحه، والسليم يفضل زي ما هو.
+(function sanitizeDbShape(){
+  const cleanAccounts=Object.create(null);
+  for(const [key,a] of Object.entries(db.accounts)){
+    if(!isPlainObject(a))continue;
+    const phone=normalizePhone(a.phone)||normalizePhone(key);
+    if(!phone)continue;
+    a.phone=phone;cleanAccounts[phone]=a;
+  }
+  db.accounts=cleanAccounts;
+  const cleanList=(list,isRedemption)=>list.filter(o=>{
+    if(!isPlainObject(o)||typeof o.id!=='string'||!o.id||!normalizePhone(o.phone))return false;
+    o.phone=normalizePhone(o.phone);
+    if(typeof o.status!=='string'||!o.status)o.status='pending';
+    if(isRedemption){
+      o.coins=Math.max(0,Math.floor(Number(o.coins)||0));
+      o.egp=o.coins/20;
+    }else{
+      o.coinsHeld=Math.max(0,Math.floor(Number(o.coinsHeld)||0));
+      if(typeof o.price!=='number'||!Number.isFinite(o.price))o.price=Number(o.price)||0;
+    }
+    return true;
+  });
+  db.orders=cleanList(db.orders,false);
+  db.redemptions=cleanList(db.redemptions,true);
+  for(const field of ['activityTransactions','idempotency','welcomeGiftDevices']){
+    const clean=Object.create(null);
+    for(const [k,v] of Object.entries(db[field]))if(isPlainObject(v))clean[k]=v;
+    db[field]=clean;
+  }
+  // إعدادات كتالوج محفوظة من قبل قفل الإعدادات: نشيل أي تحويل/خصم مخالف بدل ما يفضل شغال.
+  if(isPlainObject(db.catalog)&&isPlainObject(db.catalog.settings)){
+    const st=db.catalog.settings;
+    for(const f of ['whatsappNumber','walletNumber'])
+      if(st[f]!==undefined&&String(st[f]).replace(/[\s\-()]/g,'').replace(/^\+20/,'0').replace(/^0020/,'0')!=='01122164070')delete st[f];
+    for(const f of ['discountPercent','bundleDiscountPercent'])
+      if(st[f]!==undefined&&Number(st[f])!==0)st[f]=0;
+    if(st.welcomeBonusCoins!==undefined&&Number(st.welcomeBonusCoins)!==WELCOME_GIFT_COINS)delete st.welcomeBonusCoins;
+  }
+  if(isPlainObject(db.catalog)&&db.catalog.discountPercent!==undefined&&db.catalog.discountPercent!==0)
+    db.catalog.discountPercent=0;
+})();
 // لو المحفوظ ناقص أو نسخة seed أعلى، نستخدم seed الكامل
 if(catalogBasicError(db.catalog)){
   if(seedCatalog){db.catalog=seedCatalog;console.log('Catalog restored from seed, version '+seedCatalog.version);}
@@ -426,6 +500,12 @@ function isVerified(acc){return !!(acc&&(acc.phoneVerified||acc.deviceVerified||
 function ensureAccountFields(a){
   if(typeof a.coins!=='number'||!Number.isFinite(a.coins))a.coins=0;
   a.coins=Math.max(0,Math.floor(a.coins));
+  // Earned vs purchased buckets: purchased coins are for bundles only,
+  // redemption is from earned coins only. Legacy balances (before this
+  // split) are treated as earned because they cannot be separated.
+  if(typeof a.purchasedCoins!=='number'||!Number.isFinite(a.purchasedCoins))a.purchasedCoins=0;
+  a.purchasedCoins=Math.max(0,Math.min(a.coins,Math.floor(a.purchasedCoins)));
+  a.earnedCoins=a.coins-a.purchasedCoins;
   if(typeof a.pendingCoins!=='number'||!Number.isFinite(a.pendingCoins))a.pendingCoins=0;
   a.pendingCoins=Math.max(0,Math.floor(a.pendingCoins));
   if(typeof a.referrals!=='number')a.referrals=0;
@@ -602,18 +682,18 @@ function buildReferralStatsMap(){
   return map;
 }
 function publicAccount(a){
-  ensureAccountFields(a);
+  resetDailyCounters(a);
   const stats=referralStats(a);
-  return {phone:a.phone,name:a.name||'',coins:a.coins,pendingCoins:a.pendingCoins,refCode:a.refCode,
+  return {phone:a.phone,name:a.name||'',coins:a.coins,earnedCoins:a.earnedCoins,purchasedCoins:a.purchasedCoins,pendingCoins:a.pendingCoins,refCode:a.refCode,
     referrals:a.referrals,invitedCount:stats.invitedCount,pendingReferralCount:stats.pendingCount,
     referralStats:stats,phoneVerified:isVerified(a),confirmedActivity:a.confirmedActivity,
     activityId:a.activityId,dailyEarned:a.dailyEarned,dailyEarnedDate:a.dailyEarnedDate,
     referralPending:!!a.referralPending,welcomeGiftClaimed:!!a.welcomeGiftClaimedAt,createdAt:a.createdAt||''};
 }
 function adminAccount(a,statsMap){
-  ensureAccountFields(a);
+  resetDailyCounters(a);
   const stats=referralStats(a,statsMap);
-  return {phone:a.phone,name:a.name||'',coins:a.coins,pendingCoins:a.pendingCoins,
+  return {phone:a.phone,name:a.name||'',coins:a.coins,earnedCoins:a.earnedCoins,purchasedCoins:a.purchasedCoins,pendingCoins:a.pendingCoins,
     phoneVerified:isVerified(a),confirmedActivity:a.confirmedActivity,referrals:a.referrals,
     invitedCount:stats.invitedCount,pendingReferralCount:stats.pendingCount,
     welcomeGiftClaimed:!!a.welcomeGiftClaimedAt,createdAt:a.createdAt||''};
@@ -671,6 +751,9 @@ async function requireOwner(req,res){
   ownerGlobalFails.count++;
   if(ownerAuthByIp.size>5000){
     for(const [k,v] of ownerAuthByIp)if(v.lockUntil<=now&&now-v.lastFailAt>60*60*1000)ownerAuthByIp.delete(k);
+    // سقف صلب ضد نمو الذاكرة بتخمين موزع: نشيل الأقدم غير المقفول (المقفول يفضل).
+    if(ownerAuthByIp.size>5000)
+      for(const [k,v] of ownerAuthByIp){if(ownerAuthByIp.size<=5000)break;if(v.lockUntil<=now)ownerAuthByIp.delete(k);}
   }
   if(st.fails>=5){
     st.level++;
@@ -696,7 +779,7 @@ function creditWithinDailyCap(acc,amount,fromReferralPending){
   const credited=Math.min(room,requested);
   const debtPaid=Math.min(acc.coinDebt,credited);
   acc.coinDebt-=debtPaid;
-  acc.coins+=credited-debtPaid;
+  acc.coins+=credited-debtPaid;acc.earnedCoins=(acc.earnedCoins||0)+credited-debtPaid;
   acc.dailyEarned+=credited;
   if(fromReferralPending)acc.pendingCoins=Math.max(0,acc.pendingCoins-credited);
   return credited;
@@ -712,6 +795,9 @@ function debitForReversal(acc,amount){
   ensureAccountFields(acc);
   const requested=Math.max(0,Math.floor(Number(amount)||0));
   const fromBalance=Math.min(acc.coins,requested);
+  const fromEarned=Math.min(acc.earnedCoins||0,fromBalance);
+  acc.earnedCoins=(acc.earnedCoins||0)-fromEarned;
+  acc.purchasedCoins=Math.max(0,(acc.purchasedCoins||0)-(fromBalance-fromEarned));
   acc.coins-=fromBalance;
   const toDebt=requested-fromBalance;
   acc.coinDebt+=toDebt;
@@ -813,9 +899,12 @@ function idempotencyLookup(scope,key){
   const rec=db.idempotency[idempotencyStoreKey(scope,key)];
   return isPlainObject(rec)?rec:null;
 }
-function idempotencyRecord(scope,key,type,refId,phone){
+function idempotencyRecord(scope,key,type,refId,phone,fingerprint){
   if(!key)return;
-  db.idempotency[idempotencyStoreKey(scope,key)]={type,refId,phone,createdAt:new Date().toISOString()};
+  db.idempotency[idempotencyStoreKey(scope,key)]={type,refId,phone,fingerprint:fingerprint||'',createdAt:new Date().toISOString()};
+}
+function idempotencyConflict(rec,fingerprint){
+  return !!(rec&&rec.fingerprint&&fingerprint&&rec.fingerprint!==fingerprint);
 }
 // ---------- مطابقة الكتالوج للطلبات ----------
 function normalizeCarrierText(value){
@@ -978,6 +1067,16 @@ async function verifyAdmobSsv(req){
 // التطبيق يمرّر external_identifier=account.activityId، واختياريًا custom_1=deviceId.
 // التوقيع: header X-Ayetstudios-Security-Hash = HMAC-SHA256 بالمفتاح، على query بعد ترتيب الأسماء
 // بايت-بايت وإعادة ترميزها بقواعد PHP urlencode (مسافة +، و* و~ تُرمّز). نرفض الأسماء المكررة/غير المدعومة.
+// Weekly collection rate shown in the app (100% day 1 down to 40% day 7,
+// then renews). Applied to task-network coin rewards only; the rewarded
+// ad stays 1 coin. Whole coins, minimum 1.
+const WEEKLY_RATES=[100,90,80,70,60,50,40];
+function weeklyRatePercent(acc){
+  const created=acc&&acc.createdAt?new Date(acc.createdAt):new Date();
+  const dayMs=24*60*60*1000;
+  const ageDays=Math.max(0,Math.floor((Date.parse(cairoDay()+'T12:00:00Z')-Date.parse(cairoDay(created)+'T12:00:00Z'))/dayMs));
+  return WEEKLY_RATES[ageDays%7];
+}
 function ayetDecode(text){
   const bytes=[];
   for(let i=0;i<text.length;i++){
@@ -1105,6 +1204,8 @@ const server=http.createServer(async(req,res)=>{
       await body(req);
       if(!db.catalogBackup||catalogBasicError(db.catalogBackup.catalog))
         return send(req,res,404,{error:'no catalog backup'});
+      const restoreErr=catalogPublishError(db.catalogBackup.catalog);
+      if(restoreErr)return send(req,res,409,{error:'النسخة الاحتياطية مش صالحة للنشر: '+restoreErr});
       const backupCatalog=db.catalogBackup.catalog;
       const restoredFromVersion=db.catalogBackup.version||backupCatalog.version||0;
       // تبديل: الحالي يصبح هو النسخة الاحتياطية، فالرجوع نفسه قابل للتراجع عنه.
@@ -1312,11 +1413,16 @@ const server=http.createServer(async(req,res)=>{
       if(rateLimited(req,'track',600,60*60*1000)||rateLimitedKey('track-code:'+code+':'+clientIp(req),60,60*60*1000))
         return send(req,res,429,{error:'too many requests'});
       const order=code?db.orders.find(o=>String(o.id).toUpperCase()===code.toUpperCase()):null;
-      if(!order||!phone||normalizePhone(order.phone)!==phone)
-        return send(req,res,404,{error:'not found'});
-      return send(req,res,200,{ok:true,order:{id:order.id,status:order.status,phone:order.phone,
-        carrier:order.carrier,carrierKey:order.carrierKey||'',bundle:order.bundle,price:order.price,
-        payWith:order.payWith,coinsHeld:order.coinsHeld||0,createdAt:order.createdAt,updatedAt:order.updatedAt||order.createdAt}});
+      if(order&&phone&&normalizePhone(order.phone)===phone)
+        return send(req,res,200,{ok:true,order:{id:order.id,status:order.status,phone:order.phone,
+          carrier:order.carrier,carrierKey:order.carrierKey||'',bundle:order.bundle,price:order.price,
+          payWith:order.payWith,coinsHeld:order.coinsHeld||0,createdAt:order.createdAt,updatedAt:order.updatedAt||order.createdAt}});
+      const redemption=code?db.redemptions.find(r=>String(r.id).toUpperCase()===code.toUpperCase()):null;
+      if(redemption&&phone&&normalizePhone(redemption.phone)===phone)
+        return send(req,res,200,{ok:true,redemption:{id:redemption.id,status:redemption.status,phone:redemption.phone,
+          carrier:redemption.carrier||'',carrierId:redemption.carrierId||redemption.carrier||'',
+          coins:redemption.coins,egp:redemption.egp,createdAt:redemption.createdAt,updatedAt:redemption.updatedAt||redemption.createdAt}});
+      return send(req,res,404,{error:'not found'});
     }
     // نشاط حقيقي مؤكد: callback من شبكة إعلانات/مهام بسرّ خادمي فقط. لو السر غير مضبوط فالمسار غير مفعّل.
     if(p==='/api/activity/callback'&&req.method==='POST'){
@@ -1519,14 +1625,15 @@ const server=http.createServer(async(req,res)=>{
         recordConversion('rejected_phone_not_verified',{phone:acc.phone,externalIdentifier:externalId,currencyAmount:rawAmount});
         return send(req,res,200,{ok:true,credited:false,reason:'phone_not_verified'});
       }
-      const requested=Math.floor(rawAmount);
+      const ratePercent=weeklyRatePercent(acc);
+      const requested=Math.max(1,Math.round(Math.floor(rawAmount)*ratePercent/100));
       if(requested<=0){
         recordConversion('rejected_amount_below_one_coin',{phone:acc.phone,externalIdentifier:externalId,currencyAmount:rawAmount});
         return send(req,res,200,{ok:true,credited:false,reason:'amount_below_one_coin'});
       }
       const credited=creditWithinDailyCap(acc,requested,false);
       recordConfirmedActivity(acc,1);
-      recordConversion('confirmed',{phone:acc.phone,externalIdentifier:externalId,requestedCoins:requested,
+      recordConversion('confirmed',{phone:acc.phone,externalIdentifier:externalId,requestedCoins:requested,ratePercent,
         creditedCoins:credited,reversedCoinsTotal:0,currencyAmount:rawAmount,payoutUsd:String(params.payout_usd||'')});
       // خصم معلّق وصل قبل المعاملة الأصلية: يُطبق الآن على ما مُنح منها فقط، لنفس الحساب فقط.
       let chargebackApplied=0;
@@ -1626,6 +1733,8 @@ const server=http.createServer(async(req,res)=>{
         ensureAccountFields(account);
         // idempotency بعد التحقق من الحساب/الجهاز والباقة والسعر: التكرار يرجع نفس الطلب بلا إنشاء جديد.
         const previousIdem=idempotencyLookup(idemScope,idemKey);
+        if(idempotencyConflict(previousIdem,'topup:'+packCoins))
+          return send(req,res,409,{error:'نفس مفتاح الطلب اتستخدم لطلب مختلف',code:'idempotency_conflict'});
         if(previousIdem){
           const previousOrder=db.orders.find(o=>o.id===previousIdem.refId);
           if(previousOrder)return send(req,res,200,{order:publicOrder(previousOrder),duplicate:true});
@@ -1643,7 +1752,7 @@ const server=http.createServer(async(req,res)=>{
           registered:true,accountPhone:account.phone,deviceId,
           status:'pending',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
         db.orders.unshift(o);
-        idempotencyRecord(idemScope,idemKey,'order',o.id,phone);
+        idempotencyRecord(idemScope,idemKey,'order',o.id,phone,'topup:'+packCoins);
         save();
         return send(req,res,201,{order:publicOrder(o)});
       }
@@ -1664,6 +1773,9 @@ const server=http.createServer(async(req,res)=>{
       // idempotency بعد التحقق من الباقة وجهاز/إثبات طلب الكوينز: معرفة الرقم والمفتاح وحدهما
       // لا ترجع طلب كوينز لجهاز غلط. فحص الرصيد بعدها حتى التكرار يرجع الطلب الأصلي لا خطأ رصيد.
       const previousIdem=idempotencyLookup(idemScope,idemKey);
+      const orderFingerprint=lookup.carrierKey+':'+lookup.bundle.name+':'+payWith;
+      if(idempotencyConflict(previousIdem,orderFingerprint))
+        return send(req,res,409,{error:'نفس مفتاح الطلب اتستخدم لطلب مختلف',code:'idempotency_conflict'});
       if(previousIdem){
         const previousOrder=db.orders.find(o=>o.id===previousIdem.refId);
         if(previousOrder)return send(req,res,200,{order:publicOrder(previousOrder),duplicate:true});
@@ -1676,19 +1788,27 @@ const server=http.createServer(async(req,res)=>{
         if(pendingForPhone>=10)
           return send(req,res,429,{error:'عندك طلبات معلقة كتير، استنى تأكيدها الأول',code:'too_many_pending_orders'});
       }
-      if(payWith==='coins')account.coins-=coinsHeld;
-      const clientCarrier=String(b.carrier||'').trim().slice(0,40);
+      let coinsHeldPurchased=0,coinsHeldEarned=0;
+      if(payWith==='coins'){
+        coinsHeldPurchased=Math.min(account.purchasedCoins||0,coinsHeld);
+        coinsHeldEarned=coinsHeld-coinsHeldPurchased;
+        account.purchasedCoins-=coinsHeldPurchased;
+        account.earnedCoins-=coinsHeldEarned;
+        account.coins-=coinsHeld;
+      }
       const cleanText=(v,max)=>typeof v==='string'?v.trim().slice(0,max):'';
       const o={id:newOrderId(),phone,
-        carrier:clientCarrier||lookup.carrierKey,carrierKey:lookup.carrierKey,carrierName:lookup.carrierName,
-        bundle:String(lookup.bundle.name).slice(0,200),price,payWith,coinsHeld,
+        carrier:lookup.carrierKey,carrierKey:lookup.carrierKey,carrierName:lookup.carrierName,
+        bundle:String(lookup.bundle.name).slice(0,200),price,payWith,coinsHeld,coinsHeldPurchased,coinsHeldEarned,
+        gift:b.gift===true,giftName:cleanText(b.giftName,80),giftMessage:cleanText(b.giftMessage,300),
+        referralCode:cleanText(b.referralCode,32).toUpperCase(),
         customerName:cleanText(b.customerName,80),paymentMethod:cleanText(b.paymentMethod,60),
         note:cleanText(b.note,300),
         registered:!!account,accountPhone:account?account.phone:'',
         deviceId:validDeviceId(b.deviceId)||'',
         status:'pending',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
       db.orders.unshift(o);
-      idempotencyRecord(idemScope,idemKey,'order',o.id,phone);
+      idempotencyRecord(idemScope,idemKey,'order',o.id,phone,orderFingerprint);
       save();
       return send(req,res,201,{order:publicOrder(o)});
     }
@@ -1732,20 +1852,26 @@ const server=http.createServer(async(req,res)=>{
       o.status=next;o.updatedAt=new Date().toISOString();
       if(isCoinTopup&&(next==='confirmed'||next==='done')&&!o.coinTopupCredited&&!o.coinTopupReversed){
         ensureAccountFields(topupAccount);
-        topupAccount.coins+=o.packCoins;
+        topupAccount.coins+=o.packCoins;topupAccount.purchasedCoins=(topupAccount.purchasedCoins||0)+o.packCoins;
         o.coinTopupCredited=true;
         o.coinTopupCreditedCoins=o.packCoins;
         o.coinTopupCreditedAt=new Date().toISOString();
       }
       if(isCoinTopup&&next==='cancelled'&&was==='confirmed'&&o.coinTopupCredited&&!o.coinTopupReversed){
         ensureAccountFields(topupAccount);
+        const fromPurchased=Math.min(topupAccount.purchasedCoins||0,o.packCoins);
+        topupAccount.purchasedCoins-=fromPurchased;
+        topupAccount.earnedCoins=Math.max(0,(topupAccount.earnedCoins||0)-(o.packCoins-fromPurchased));
         topupAccount.coins-=o.packCoins;
         o.coinTopupReversed=true;
         o.coinTopupReversedAt=new Date().toISOString();
       }
       if((next==='cancelled'||next==='rejected')&&o.coinsHeld>0&&!o.coinsRefunded){
         const acc=findAccount(o.phone);
-        if(acc){ensureAccountFields(acc);acc.coins+=o.coinsHeld;}
+        if(acc){ensureAccountFields(acc);acc.coins+=o.coinsHeld;
+          const rp=typeof o.coinsHeldPurchased==='number'?o.coinsHeldPurchased:0;
+          acc.purchasedCoins=(acc.purchasedCoins||0)+rp;
+          acc.earnedCoins=(acc.earnedCoins||0)+(o.coinsHeld-rp);}
         o.coinsRefunded=true;
       }
       // أول طلب مدفوع مؤكد يفتح الإحالة: كاش فقط، سعره>0، ورقمه هو رقم حساب الصديق نفسه.
@@ -1781,6 +1907,8 @@ const server=http.createServer(async(req,res)=>{
       if(idemKey===null)return send(req,res,400,{error:'invalid idempotencyKey'});
       const idemScope='redeem:'+a.phone;
       const previousIdem=idempotencyLookup(idemScope,idemKey);
+      if(idempotencyConflict(previousIdem,'redeem:'+String(b.coins)))
+        return send(req,res,409,{error:'نفس مفتاح الاستبدال اتستخدم لمبلغ مختلف',code:'idempotency_conflict'});
       if(previousIdem){
         const previousRedemption=db.redemptions.find(r=>r.id===previousIdem.refId);
         if(previousRedemption)return send(req,res,200,{redemption:previousRedemption,balance:a.coins,duplicate:true});
@@ -1788,7 +1916,9 @@ const server=http.createServer(async(req,res)=>{
       if(!isVerified(a))
         return send(req,res,403,{error:'لازم إثبات رقمك الأول قبل استبدال الكوينز',code:'phone_not_verified'});
       const coins=b.coins;
-      if(typeof coins!=='number'||!Number.isInteger(coins)||coins<100||coins>2000||coins%100!==0||a.coins<coins)
+      const redeemCarrier=resolveCarrierKey(typeof b.carrier==='string'?b.carrier:(typeof b.carrierId==='string'?b.carrierId:''));
+      if(!redeemCarrier)return send(req,res,400,{error:'اختار شركة الشحن الصح',code:'carrier_required'});
+      if(typeof coins!=='number'||!Number.isInteger(coins)||coins<100||coins>2000||coins%100!==0||(a.earnedCoins||0)<coins)
         return send(req,res,400,{error:'invalid coins'});
       // حد الاستبدال اليومي 100 جنيه (2000 كوينز) شامل المعلق والمعتمد اليوم؛ المرفوض/الملغي لا يُحسب
       const today=cairoDay();
@@ -1797,11 +1927,17 @@ const server=http.createServer(async(req,res)=>{
         .reduce((s,x)=>s+(x.coins||0),0);
       if(redeemedToday+coins>2000)
         return send(req,res,409,{error:'daily redemption cap reached',redeemedTodayCoins:redeemedToday});
-      a.coins-=coins;
-      const r={id:newRedemptionId(),phone:a.phone,coins,egp:coins/20,status:'pending',
+      // One redemption per day, as the app tells the customer (a
+      // cancelled/rejected one does not block a new request).
+      const redeemedCountToday=db.redemptions
+        .filter(x=>x.phone===a.phone&&x.status!=='rejected'&&x.status!=='cancelled'&&cairoDay(new Date(x.createdAt))===today).length;
+      if(redeemedCountToday>=1)
+        return send(req,res,409,{error:'انت عملت استبدال النهاردة، الاستبدال مرة واحدة في اليوم، جرّب بكرة',code:'daily_redemption_once'});
+      a.coins-=coins;a.earnedCoins-=coins;
+      const r={id:newRedemptionId(),phone:a.phone,carrier:redeemCarrier,carrierId:redeemCarrier,coins,egp:coins/20,status:'pending',
         coinsRefunded:false,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
       db.redemptions.unshift(r);
-      idempotencyRecord(idemScope,idemKey,'redemption',r.id,a.phone);
+      idempotencyRecord(idemScope,idemKey,'redemption',r.id,a.phone,'redeem:'+coins);
       save();
       return send(req,res,201,{redemption:r,balance:a.coins});
     }
@@ -1824,7 +1960,7 @@ const server=http.createServer(async(req,res)=>{
       if(r.status!=='pending')
         return send(req,res,409,{error:'الاستبدال ده مش معلق ومش قابل للإلغاء من التطبيق',code:'redemption_not_pending',status:r.status});
       r.status='cancelled';r.updatedAt=new Date().toISOString();
-      if(!r.coinsRefunded){a.coins+=r.coins;r.coinsRefunded=true;}
+      if(!r.coinsRefunded){a.coins+=r.coins;a.earnedCoins=(a.earnedCoins||0)+r.coins;r.coinsRefunded=true;}
       save();
       return send(req,res,200,{ok:true,redemption:r,balance:a.coins});
     }
@@ -1845,7 +1981,7 @@ const server=http.createServer(async(req,res)=>{
       r.status=next;r.updatedAt=new Date().toISOString();
       if((next==='rejected'||next==='cancelled')&&(was==='pending'||was==='approved')&&!r.coinsRefunded){
         const acc=findAccount(r.phone);
-        if(acc){ensureAccountFields(acc);acc.coins+=r.coins;}
+        if(acc){ensureAccountFields(acc);acc.coins+=r.coins;acc.earnedCoins=(acc.earnedCoins||0)+r.coins;}
         r.coinsRefunded=true;
       }
       save();

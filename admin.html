@@ -291,6 +291,7 @@ function api(path,opts){
   });
 }
 function errText(res,what){
+  if(res.data&&typeof res.data.error==='string'&&/[\u0600-\u06FF]/.test(res.data.error))return res.data.error;
   if(res.status===401)return 'كلمة سر المالك غلط أو انتهت — اعمل خروج وادخل تاني.';
   if(res.status===404)return what+' مش موجود على السيرفر (ممكن يكون اتحذف أو المسار لسه ما اتضافش في نسخة السيرفر الحالية).';
   if(res.status===409)return 'السيرفر رفض تغيير الحالة ده من الحالة الحالية. حدّث الصفحة وشوف الحالة الجديدة قبل ما تحاول تاني.';
@@ -403,7 +404,7 @@ function matchesSearch(q,item){
 function orderSummaryLines(o,verb){
   var lines=['الإجراء: '+verb,
     'رقم العميل: '+(o.phone||'—'),
-    'الباقة: '+(o.bundle||'—')+' ('+(CARRIERS[String(o.carrier||'').toLowerCase()]||o.carrier||'—')+')',
+    'الباقة: '+(o.bundle||'—')+' ('+(CARRIERS[String(o.carrierKey||o.carrier||'').toLowerCase()]||o.carrierName||o.carrier||'—')+')',
     'المبلغ: '+money(o.price),
     'نوع الدفع: '+(o.payWith==='coins'?('كوينز ('+(o.coinsHeld||0)+' كوينز محجوزة)'):'نقدي/تحويل'),
     'كود التتبع: '+(o.id||'—'),
@@ -411,6 +412,7 @@ function orderSummaryLines(o,verb){
   if(o.customerName)lines.push('اسم العميل: '+o.customerName);
   if(o.paymentMethod)lines.push('طريقة الدفع: '+o.paymentMethod);
   if(o.note)lines.push('ملاحظة العميل: '+o.note);
+  if(o.gift)lines.push('دي هدية'+(o.giftName?' لـ'+o.giftName:'')+(o.giftMessage?' — رسالة الهدية: '+o.giftMessage:''));
   if(o.type==='coin-topup')lines.push('ده طلب شحن كوينز: التأكيد بيضيف '+(o.packCoins||0)+' كوينز لحساب العميل، وإلغاء المؤكد بيخصمها. ما تأكدش غير بعد وصول التحويل فعلًا.');
   if(o.payWith==='coins')lines.push('ملحوظة: إلغاء/رفض طلب الكوينز بيرجّع الكوينز المحجوزة للعميل مرة واحدة.');
   return lines;
@@ -436,6 +438,7 @@ function renderOrders(){
     return (f==='all'||o.status===f)&&matchesSearch(q,o);
   });
   var box=$('ordersList');box.replaceChildren();
+  if(list.length>300){box.appendChild(el('div','empty','بيعرض أحدث 300 طلب مطابق من '+list.length+' — استخدم البحث/الفلتر للباقي.'));list=list.slice(0,300);}
   if(!list.length){box.appendChild(el('div','empty','لا توجد طلبات مطابقة للفلتر ده.'));return;}
   list.forEach(function(o){
     var card=el('article','item');
@@ -444,7 +447,7 @@ function renderOrders(){
     left.appendChild(document.createTextNode('  '));left.appendChild(el('span','code',o.id||''));
     head.appendChild(left);head.appendChild(statusPill(o.status));card.appendChild(head);
     var g=el('div','grid');
-    field(g,'الشركة',o.type==='coin-topup'?'شحن كوينز':(CARRIERS[String(o.carrier||'').toLowerCase()]||o.carrier));
+    field(g,'الشركة',o.type==='coin-topup'?'شحن كوينز':(CARRIERS[String(o.carrierKey||o.carrier||'').toLowerCase()]||o.carrierName||o.carrier));
     field(g,'الباقة',o.bundle);
     field(g,'السعر',money(o.price));
     field(g,'نوع الدفع',o.payWith==='coins'?('كوينز ('+(o.coinsHeld||0)+' محجوزة'+(o.coinsRefunded?' — رجعت للعميل':'')+')'):'نقدي/تحويل');
@@ -452,6 +455,7 @@ function renderOrders(){
     if(o.customerName)field(g,'اسم العميل',o.customerName);
     if(o.paymentMethod)field(g,'طريقة الدفع',o.paymentMethod);
     if(o.note)field(g,'ملاحظة العميل',o.note);
+    if(o.gift)field(g,'هدية','لـ'+(o.giftName||'—')+(o.giftMessage?' — '+o.giftMessage:''));
     field(g,'وقت الطلب',fmtTime(o.createdAt));
     field(g,'كود التتبع',o.id,'code');
     card.appendChild(g);
@@ -473,6 +477,7 @@ function renderOrders(){
 /* ===== الاستبدالات ===== */
 function redSummaryLines(r,verb){
   return ['الإجراء: '+verb,'رقم العميل: '+(r.phone||'—'),
+    'شركة الشحن: '+(CARRIERS[String(r.carrier||r.carrierId||'').toLowerCase()]||r.carrier||r.carrierId||'مش مسجلة (طلب قديم)'),
     'الكوينز: '+(r.coins||0)+' كوينز','المبلغ: '+money(r.egp),
     'الكود: '+(r.id||'—'),'الحالة الحالية: '+(STATUS[r.status]||r.status||'—')];
 }
@@ -498,6 +503,7 @@ function renderReds(){
     return (f==='all'||r.status===f)&&matchesSearch(q,r);
   });
   var box=$('redsList');box.replaceChildren();
+  if(list.length>300){box.appendChild(el('div','empty','بيعرض أحدث 300 استبدال مطابق من '+list.length+' — استخدم البحث/الفلتر للباقي.'));list=list.slice(0,300);}
   if(!list.length){box.appendChild(el('div','empty','لا توجد طلبات استبدال مطابقة للفلتر ده.'));return;}
   list.forEach(function(r){
     var card=el('article','item');
@@ -506,6 +512,7 @@ function renderReds(){
     left.appendChild(document.createTextNode('  '));left.appendChild(el('span','code',r.id||''));
     head.appendChild(left);head.appendChild(statusPill(r.status));card.appendChild(head);
     var g=el('div','grid');
+    field(g,'شركة الشحن',CARRIERS[String(r.carrier||r.carrierId||'').toLowerCase()]||r.carrier||r.carrierId||'مش مسجلة (طلب قديم)');
     field(g,'الكوينز',(r.coins||0)+' كوينز');
     field(g,'المبلغ',money(r.egp));
     field(g,'وقت الطلب',fmtTime(r.createdAt));
@@ -577,6 +584,7 @@ function renderAccounts(){
     return pass&&matchesSearch(q,a);
   });
   var box=$('accountsList');box.replaceChildren();
+  if(list.length>300){box.appendChild(el('div','empty','بيعرض أول 300 حساب مطابق من '+list.length+' — استخدم البحث/الفلتر للباقي.'));list=list.slice(0,300);}
   if(!list.length){box.appendChild(el('div','empty','لا توجد حسابات مطابقة للفلتر ده.'));return;}
   list.forEach(function(a){
     var card=el('article','item');
@@ -589,6 +597,7 @@ function renderAccounts(){
     card.appendChild(head);
     var g=el('div','grid');
     field(g,'الكوينز المتاحة',a.coins||0);
+    if(a.earnedCoins!=null||a.purchasedCoins!=null)field(g,'مكتسبة / مشتراة',(a.earnedCoins||0)+' / '+(a.purchasedCoins||0));
     field(g,'كوينز معلقة',a.pendingCoins||0);
     field(g,'نشاط مؤكد',a.confirmedActivity||0);
     field(g,'إحالات',a.referrals||0);
@@ -748,6 +757,10 @@ function logout(){
   $('tok').value='';$('ordersRaw').textContent='—';$('redsRaw').textContent='—';$('accountsRaw').textContent='—';
   $('ordersList').replaceChildren();$('redsList').replaceChildren();$('accountsList').replaceChildren();
   $('summary').replaceChildren();$('cat').value='';$('updCode').value='';$('updName').value='';$('updUrl').value='';
+  ['orderSearch','redSearch','accSearch','verifyPhone','rebindPhone','rebindDevice'].forEach(function(id){$(id).value='';});
+  $('catalogMeta').textContent='لسه ما اتحمّلش الكتالوج الحالي.';
+  $('updMsg').textContent='لسه ما اتحمّلش إعداد التحديث الحالي.';
+  $('loadedAt').textContent='';setBadge('badgeOrders',0);setBadge('badgeReds',0);setBadge('badgeAccounts',0);
   $('panel').classList.add('hidden');$('loginCard').classList.remove('hidden');
   toast('تم الخروج ومسح كلمة السر والبيانات من الصفحة.','info');
 }

@@ -201,11 +201,11 @@ label{font-weight:700}
       <p class="muted small">رابط التنزيل الرسمي باسم التطبيق: <span dir="ltr">https://jo-data-server-production.up.railway.app/download/jo-data.apk</span> — الخانات اللي تحت للعرض فقط وبتعكس أحدث إصدار مستضاف على السيرفر تلقائيًا.</p>
       <div class="row">
         <label for="updCode">رقم الإصدار (مثال: 47)</label>
-        <input id="updCode" inputmode="numeric" autocomplete="off" placeholder="47" readonly aria-readonly="true">
+        <input id="updCode" inputmode="numeric" autocomplete="off" placeholder="49" readonly aria-readonly="true">
       </div>
       <div class="row">
         <label for="updName">اسم الإصدار الظاهر (مثال: 5.6)</label>
-        <input id="updName" autocomplete="off" placeholder="5.6" readonly aria-readonly="true">
+        <input id="updName" autocomplete="off" placeholder="5.8" readonly aria-readonly="true">
       </div>
       <div class="row">
         <label for="updUrl">رابط تنزيل النسخة الجديدة</label>
@@ -273,7 +273,7 @@ function normalizePhone(value){
   else if(x.indexOf('0020')===0)x='0'+x.slice(4);
   else if(/^20\d{10}$/.test(x))x='0'+x.slice(2);
   else if(/^1\d{9}$/.test(x))x='0'+x;
-  return /^01\d{9}$/.test(x)?x:'';
+  return /^01[0125]\d{8}$/.test(x)?x:'';
 }
 
 /* ===== الاتصال بالسيرفر نفسه فقط (مسارات نسبية) ===== */
@@ -326,7 +326,10 @@ $('confirmDlg').addEventListener('cancel',function(){closeConfirm(false);});
 /* منع النقر المزدوج أثناء أي تنفيذ */
 function setBusy(on){
   state.busy=on;
-  document.querySelectorAll('#panel button, #loginBtn').forEach(function(b){b.disabled=on;});
+  document.querySelectorAll('#panel button, #loginBtn').forEach(function(b){
+    // زر تحديث التطبيق للعرض فقط دائمًا (الإعداد تلقائي)، فلا يُفعَّل بعد أي إجراء.
+    b.disabled=on||b.id==='updSaveBtn';
+  });
 }
 function runAction(fn){
   if(state.busy)return Promise.resolve();
@@ -347,7 +350,16 @@ function loadAll(silent){
     });
   }).then(function(rs){
     var bad=rs.filter(function(r){return !r.ok;})[0];
-    if(bad){toast(errText(bad,'البيانات'),'err');return false;}
+    if(bad){
+      // لو الجلسة انتهت/التوكن اتغير واللوحة مفتوحة: اخرج فورًا، وإلا فضل
+      // التحديث التلقائي كل دقيقة يبعت توكن غلط لحد ما يقفل اللوحة على المالك.
+      if(bad.status===401&&!$('panel').classList.contains('hidden')){
+        logout();
+        toast('انتهت الجلسة أو كلمة سر المالك اتغيرت — ادخل تاني.','err');
+        return false;
+      }
+      toast(errText(bad,'البيانات'),'err');return false;
+    }
     state.orders=Array.isArray(rs[0].data.orders)?rs[0].data.orders:[];
     state.redemptions=Array.isArray(rs[1].data.redemptions)?rs[1].data.redemptions:[];
     state.accounts=Array.isArray(rs[2].data.accounts)?rs[2].data.accounts:[];
@@ -603,6 +615,8 @@ function validateCatalog(text){
   var carriers=(obj&&obj.carriers)||null;
   if(!carriers||typeof carriers!=='object'||Array.isArray(carriers))
     errors.push('ناقص قسم carriers — غالبًا اللصق اتقطع، انسخ الملف كله وحاول تاني.');
+  if(obj&&obj.discountPercent!==undefined&&obj.discountPercent!==0)
+    errors.push('discountPercent لازم يكون 0: الأسعار رسمية من غير خصم.');
   var counts={},total=0;
   ['vodafone','etisalat','orange','we'].forEach(function(k){
     var car=carriers&&carriers[k];
@@ -615,6 +629,8 @@ function validateCatalog(text){
       if(!String(b.name||'').trim())errors.push('باقة من غير اسم في '+(CARRIERS[k]||k)+' (رقم '+(i+1)+').');
       var p=Number(b.price);
       if(!isFinite(p)||p<=0)errors.push('سعر غير موجب لباقة «'+String(b.name||i+1)+'» في '+(CARRIERS[k]||k)+': '+String(b.price));
+      if(typeof b.activationCode==='string'&&b.activationCode.trim())
+        errors.push('باقة «'+String(b.name||i+1)+'» فيها كود تفعيل: الأكواد في العروض والأكواد المجانية بس، مش في الباقات المدفوعة.');
     });
   });
   return {ok:!errors.length,errors:errors,obj:obj,counts:counts,total:total};
@@ -728,8 +744,10 @@ function login(){
   });
 }
 function logout(){
-  state.token='';state.orders=[];state.redemptions=[];state.accounts=[];
+  state.token='';state.orders=[];state.redemptions=[];state.accounts=[];state.catalogDirty=false;
   $('tok').value='';$('ordersRaw').textContent='—';$('redsRaw').textContent='—';$('accountsRaw').textContent='—';
+  $('ordersList').replaceChildren();$('redsList').replaceChildren();$('accountsList').replaceChildren();
+  $('summary').replaceChildren();$('cat').value='';$('updCode').value='';$('updName').value='';$('updUrl').value='';
   $('panel').classList.add('hidden');$('loginCard').classList.remove('hidden');
   toast('تم الخروج ومسح كلمة السر والبيانات من الصفحة.','info');
 }
@@ -778,8 +796,10 @@ document.querySelectorAll('nav.tabs button[data-tab]').forEach(function(btn){
   });
 });
 setInterval(function(){
-  if(state.token&&$('autoRefresh').checked&&!state.busy&&!$('confirmDlg').open)
+  if(state.token&&$('autoRefresh').checked&&!state.busy&&!$('confirmDlg').open){
     loadAll(true).catch(function(){});
+    loadAppUpdate().catch(function(){});
+  }
 },60000);
 </script>
 </body>

@@ -20,6 +20,7 @@
 //   احتياطي فقط لو ملف الـAPK المستضاف مش موجود، ولا يغطي نسخة مستضافة أحدث أبدًا.
 //   CORS_ALLOWED_ORIGINS: أصول إضافية مسموحة مفصولة بفواصل (غير file/null وlocalhost ونفس الأصل).
 //   ADMOB_*, AYET_* كما في أقسامها أسفل. بدون مفاتيح شركات تظل callbacks مقفولة.
+//   AYET_OFFERWALL_URL: رابط Offerwall الرسمي (https) ليظهر في /api/reward-integration؛ بدونه لا رابط مهام.
 //   CATALOG_MIN_TOTAL_BUNDLES / CATALOG_MIN_PER_CARRIER: حد أدنى لنشر كتالوج (افتراضي 20 / 3) ضد اللصق الناقص.
 //   OWNER_LOCK_BASE_MS: مدة أول قفل لتوكن المالك (افتراضي 60000، وتتصاعد ×5 حتى ساعة). للاختبار أساسًا.
 //   PRESENCE_TTL_MS: عمر حضور «المتصلون الآن» (افتراضي 70000). للاختبار أساسًا.
@@ -37,6 +38,11 @@ const http=require('http'),https=require('https'),fs=require('fs'),path=require(
 const PORT=process.env.PORT||3000;
 const OWNER_TOKEN=process.env.OWNER_TOKEN||'';
 const ACTIVITY_CALLBACK_SECRET=process.env.ACTIVITY_CALLBACK_SECRET||'';
+// تحذير فقط (من غير طبع أي قيمة): توكن مالك قصير يضعف قفل المحاولات.
+if(OWNER_TOKEN&&OWNER_TOKEN.length<24)
+  console.error('WARNING: OWNER_TOKEN is short; use a long random token (24+ characters).');
+if(!OWNER_TOKEN)
+  console.error('WARNING: OWNER_TOKEN is not set; owner endpoints are disabled.');
 // --- AdMob (معرّفات غير سرية؛ لا توجد مفاتيح سرية لـAdMob في هذا الربط) ---
 const ADMOB_APP_ID=process.env.ADMOB_APP_ID||'ca-app-pub-2294539030021661~7409476171';
 const ADMOB_REWARDED_AD_UNIT_ID=process.env.ADMOB_REWARDED_AD_UNIT_ID||'ca-app-pub-2294539030021661/5279861655';
@@ -48,7 +54,8 @@ const ADMOB_SSV_ENABLED=process.env.ADMOB_SSV_ENABLED==='true';
 // لا تُغيّر ADMOB_SSV_KEYS_URL في الإنتاج؛ التجاوز مسموح فقط https أو http على localhost للاختبار المحلي.
 const ADMOB_SSV_KEYS_URL=process.env.ADMOB_SSV_KEYS_URL||'https://gstatic.com/admob/reward/verifier-keys.json';
 const ADMOB_REWARD_ITEM=process.env.ADMOB_REWARD_ITEM||''; // اختياري: إن ضُبط يجب أن يطابق reward_item
-const ADMOB_MAX_COINS_PER_CALLBACK=Math.max(1,Math.min(100,parseInt(process.env.ADMOB_MAX_COINS_PER_CALLBACK,10)||10));
+// الافتراضي 1 كوينز لكل إعلان مكافئ (قرار محمد)؛ أي رفع لازم يكون صريحًا من البيئة.
+const ADMOB_MAX_COINS_PER_CALLBACK=Math.max(1,Math.min(100,parseInt(process.env.ADMOB_MAX_COINS_PER_CALLBACK,10)||1));
 const ADMOB_SSV_MAX_AGE_MS=Math.max(60000,parseInt(process.env.ADMOB_SSV_MAX_AGE_MS,10)||24*60*60*1000);
 // --- ayeT-Studios Offerwall (السر من البيئة فقط؛ لا يُكتب أي مفتاح حقيقي في الملف) ---
 const AYET_API_KEY=process.env.AYET_API_KEY||process.env.AYET_CALLBACK_SECRET||'';
@@ -56,6 +63,8 @@ const AYET_API_KEY=process.env.AYET_API_KEY||process.env.AYET_CALLBACK_SECRET||'
 const AYET_CALLBACK_ENABLED=!!AYET_API_KEY&&process.env.AYET_CALLBACK_ENABLED!=='false';
 const AYET_PLACEMENT_IDENTIFIER=process.env.AYET_PLACEMENT_IDENTIFIER||'';
 const AYET_ADSLOT_ID=process.env.AYET_ADSLOT_ID||'';
+// رابط Offerwall الرسمي من لوحة ayeT (https فقط)؛ بدونه لا يظهر رابط مهام للعميل.
+const AYET_OFFERWALL_URL=process.env.AYET_OFFERWALL_URL||'';
 // --- مسار البيانات: يحترم متغيرات البيئة، والافتراضي جنب الملف كما كان ---
 const DB_FILE=process.env.DATA_FILE||process.env.DB_FILE||(process.env.DATA_DIR?path.join(process.env.DATA_DIR,'data.json'):path.join(__dirname,'data.json'));
 const DB_BAK_FILE=DB_FILE+'.bak';
@@ -64,8 +73,8 @@ const CATALOG_SEED_FILE=process.env.CATALOG_SEED_FILE||path.join(__dirname,'cata
 // آلية الإصدار الثابتة: مع كل نسخة جديدة استبدل jo-data.apk وحدّث الرقمين دول
 // في نفس الـCommit/الرفع؛ بعد نشر Railway تُعلن تلقائيًا من /api/app-version
 // برابط الدومين، وتعرضها لوحة المالك للقراءة فقط من غير حفظ يدوي.
-const HOSTED_APK_VERSION_CODE=48;
-const HOSTED_APK_VERSION_NAME='5.7';
+const HOSTED_APK_VERSION_CODE=49;
+const HOSTED_APK_VERSION_NAME='5.8';
 const HOSTED_APK_PATHS=[path.join(__dirname,'jo-data.apk'),path.join(__dirname,'public','jo-data.apk')];
 function hostedApkFile(){return HOSTED_APK_PATHS.find(f=>{try{return fs.statSync(f).isFile();}catch(e){return false;}})||'';}
 const CORS_ALLOWED_ORIGINS=String(process.env.CORS_ALLOWED_ORIGINS||'').split(',').map(s=>s.trim()).filter(Boolean);
@@ -115,6 +124,7 @@ function prunePresence(){
   return now;
 }
 function onlineCount(){prunePresence();return presenceByDevice.size;}
+let lastStorageOkAt=0; // آخر إثبات ناجح أن التخزين يكتب (حفظ أو فحص)
 function save(){
   try{
     if(isPlainObject(db))db.presence={}; // الشكل القديم محفوظ في الملف، والقيم الحية في الذاكرة
@@ -123,6 +133,7 @@ function save(){
     // نسخة احتياطية بعد كل حفظ ناجح: .bak دائمًا آخر حالة سليمة معروفة.
     try{atomicWriteFile(DB_BAK_FILE,content);}catch(e){console.error('WARNING: backup write failed:',e.message);}
     if(storageStatus==='save-error')storageStatus='ok';
+    lastStorageOkAt=Date.now();
     return true;
   }catch(e){
     // لا نوقع الطلب ولا نمسح شيئًا؛ نصرخ في اللوج ونظهر الحالة في /api/health.
@@ -136,6 +147,10 @@ function save(){
 // بدل ما نقول للعميل «نجح» والبيانات تضيع مع أول إعادة تشغيل.
 // لو رجع التخزين، نحفظ الحالة الحالية في الذاكرة أولًا ثم نكمل.
 function storageReady(){
+  // فحص الكتابة فيه fsync، فلا نكرره مع كل طلب: إثبات ناجح من أقل من ثانية
+  // يكفي، وsave() نفسه يظل الحكم النهائي ويرمي 503 لو الكتابة فشلت فعلًا.
+  // كده إغراق بطلبات معدّلة مجهولة لا يتحول لإغراق قرص.
+  if(storageStatus!=='save-error'&&Date.now()-lastStorageOkAt<1000)return true;
   const dir=path.dirname(DB_FILE);
   const probe=path.join(dir,'.write-probe-'+process.pid+'-'+crypto.randomBytes(4).toString('hex'));
   try{
@@ -150,6 +165,7 @@ function storageReady(){
     storageStatus='save-error';
     const err=new Error('storage unavailable');err.statusCode=503;throw err;
   }
+  lastStorageOkAt=Date.now();
   if(storageStatus==='save-error')return save();
   return true;
 }
@@ -193,10 +209,13 @@ function catalogPublishError(c){
   const carrierKeys=Object.keys(c.carriers);
   if(carrierKeys.length!==CARRIER_KEYS.length||carrierKeys.some(k=>!CARRIER_KEYS.includes(k)))
     return 'الكتالوج لازم يحتوي الشركات الأربع فقط: '+CARRIER_KEYS.join(', ');
-  if(c.discountPercent!==undefined&&(typeof c.discountPercent!=='number'||!Number.isFinite(c.discountPercent)||c.discountPercent<0||c.discountPercent>100))
-    return 'discountPercent لازم يكون رقمًا بين 0 و100';
+  // الأسعار رسمية بصفر خصم دائمًا (قرار محمد): أي discountPercent غير صفر يُرفض،
+  // حتى لا يصل العميل سعر مخفض لا يغطيه هامش الموزع.
+  if(c.discountPercent!==undefined&&c.discountPercent!==0)
+    return 'discountPercent لازم يكون 0: الأسعار رسمية من غير خصم';
   for(const field of ['announcement','note']){
-    if(c[field]!==undefined&&typeof c[field]!=='string')return field+' لازم يكون نصًا';
+    if(c[field]!==undefined&&(typeof c[field]!=='string'||c[field].length>1000))
+      return field+' لازم يكون نصًا لا يزيد عن 1000 حرف';
   }
   let total=0;
   for(const k of CARRIER_KEYS){
@@ -220,14 +239,37 @@ function catalogPublishError(c){
         if(bun[field]!==undefined&&(typeof bun[field]!=='string'||bun[field].length>2000))
           return 'حقل '+field+' في باقة «'+nameKey+'» لازم يكون نصًا';
       }
+      // الباقات المدفوعة بلا أكواد تفعيل: JO Data يشحن للعميل، والأكواد مكانها
+      // offers/freeCodes فقط. الكتالوج عام (/api/catalog) فأي كود هنا يتسرب للجميع.
+      if(typeof bun.activationCode==='string'&&bun.activationCode.trim())
+        return 'باقة «'+nameKey+'» فيها activationCode: الأكواد في العروض والأكواد المجانية بس، مش في الباقات المدفوعة';
+      for(const [field,value] of Object.entries(bun)){
+        if(typeof value==='string'&&value.length>2000)
+          return 'حقل '+field+' في باقة «'+nameKey+'» طويل جدًا';
+        if(value&&typeof value==='object')
+          return 'حقل '+field+' في باقة «'+nameKey+'» لازم يكون قيمة بسيطة';
+      }
       if(bun.needsConfirmation!==undefined&&typeof bun.needsConfirmation!=='boolean')
         return 'needsConfirmation في باقة «'+nameKey+'» لازم يكون true/false';
     }
     for(const field of ['offers','freeCodes']){
       if(car[field]!==undefined&&!Array.isArray(car[field]))
         return field+' في '+k+' لازم تكون قائمة';
-      if(Array.isArray(car[field])&&car[field].some(item=>!isPlainObject(item)&&typeof item!=='string'))
-        return field+' في '+k+' فيها عناصر غير صالحة';
+      if(Array.isArray(car[field])){
+        if(car[field].length>100)return field+' في '+k+' عناصرها كتير جدًا (الحد 100)';
+        for(const item of car[field]){
+          if(typeof item==='string'){
+            if(item.length>6000)return field+' في '+k+' فيها نص طويل جدًا';
+          }else if(isPlainObject(item)){
+            for(const [f,v] of Object.entries(item)){
+              if(typeof v==='string'&&v.length>6000)
+                return field+' في '+k+' حقل '+f+' طويل جدًا';
+              if(v&&typeof v==='object')
+                return field+' في '+k+' حقل '+f+' لازم يكون قيمة بسيطة';
+            }
+          }else return field+' في '+k+' فيها عناصر غير صالحة';
+        }
+      }
     }
   }
   if(total<CATALOG_MIN_TOTAL_BUNDLES)
@@ -1000,9 +1042,17 @@ const server=http.createServer(async(req,res)=>{
     // وإلا 503 صريح والعميل/الشركة يعيدوا المحاولة بدل نجاح وهمي يضيع.
     const mutating=(req.method==='POST'||req.method==='PUT')&&p!=='/api/presence'
       ||p==='/api/admob/ssv'||p==='/api/ayet/callback';
-    if(mutating&&!storageReady())
+    // مسارات المالك بتوكن غلط/من غير توكن هتترفض 401/429 في requireOwner،
+    // فلا داعي لفحص تخزين قبلها: إغراقها لا يلمس القرص أصلًا.
+    const ownerOnlyPath=p.startsWith('/api/owner/')||p==='/api/catalog'&&req.method==='PUT'
+      ||p==='/api/catalog/restore'||/^\/api\/orders\/[\w-]+\/status$/.test(p)
+      ||/^\/api\/redeem\/[\w-]+\/status$/.test(p)||/^\/api\/accounts\/[^/]+\/verify$/.test(p);
+    if(mutating&&!(ownerOnlyPath&&!isOwner(req))&&!storageReady())
       return send(req,res,503,{ok:false,error:'التخزين مش متاح دلوقتي، جرّب تاني بعد شوية',code:'storage_unavailable'});
-    if(p==='/api/health')return send(req,res,200,{ok:true,app:'JO Data',online:onlineCount(),storage:storageStatus,catalogVersion:db.catalog.version||0,admobAppId:ADMOB_APP_ID,admobRewardedAdUnitId:ADMOB_REWARDED_AD_UNIT_ID,admobSsvEnabled:ADMOB_SSV_ENABLED,ayetCallbackEnabled:AYET_CALLBACK_ENABLED,dailyGiftConfigured:true,dailyGiftStreakRewards:DAILY_GIFT_STREAK_REWARDS,wheelMaxSpinsPerDay:WHEEL_MAX_SPINS_PER_DAY,wheelActivityPerSpin:WHEEL_ACTIVITY_PER_SPIN,wheelPrizeCoins:WHEEL_PRIZE_COINS});
+    if(p==='/api/health'&&req.method==='GET'){
+      if(rateLimited(req,'health',600,60*1000))return send(req,res,429,{error:'too many requests'});
+      return send(req,res,200,{ok:true,app:'JO Data',online:onlineCount(),storage:storageStatus,catalogVersion:db.catalog.version||0,admobAppId:ADMOB_APP_ID,admobRewardedAdUnitId:ADMOB_REWARDED_AD_UNIT_ID,admobSsvEnabled:ADMOB_SSV_ENABLED,ayetCallbackEnabled:AYET_CALLBACK_ENABLED,dailyGiftConfigured:true,dailyGiftStreakRewards:DAILY_GIFT_STREAK_REWARDS,wheelMaxSpinsPerDay:WHEEL_MAX_SPINS_PER_DAY,wheelActivityPerSpin:WHEEL_ACTIVITY_PER_SPIN,wheelPrizeCoins:WHEEL_PRIZE_COINS});
+    }
     // إصدار التطبيق: التطبيق يقارن رقمه بالنسخة المستضافة المعلنة تلقائيًا،
     // ويعرض تنبيهًا اختياريًا بس لو في نسخة أحدث ورابط تنزيل https حقيقي.
     if(p==='/api/app-version'&&req.method==='GET'){
@@ -1033,6 +1083,7 @@ const server=http.createServer(async(req,res)=>{
     }
     // الكتالوج: باقات + عروض + أكواد — قابل للتحديث من لوحة المالك مع نسخة احتياطية وإمكانية رجوع
     if(p==='/api/catalog'&&req.method==='GET'){
+      if(rateLimited(req,'catalog',600,60*1000))return send(req,res,429,{error:'too many requests'});
       const since=Number(u.searchParams.get('since'))||0;
       if(since>0&&since>=(db.catalog.version||0))return send(req,res,200,{version:db.catalog.version,unchanged:true});
       return send(req,res,200,db.catalog);
@@ -1082,7 +1133,31 @@ const server=http.createServer(async(req,res)=>{
       }
       return send(req,res,200,{online:onlineCount()});
     }
-    if(p==='/api/presence')return send(req,res,200,{online:onlineCount()});
+    if(p==='/api/presence'&&req.method==='GET'){
+      if(rateLimited(req,'presence-get',600,60*1000))return send(req,res,429,{error:'too many requests'});
+      return send(req,res,200,{online:onlineCount()});
+    }
+    // ربط المكافآت كما يطلبه التطبيق: حساب+جهاز مطابقان فقط، وروابط/معرّفات من السيرفر.
+    // بدون AYET_OFFERWALL_URL في البيئة لا يظهر رابط مهام، وAdMob يظل مقفولًا حتى تفعيله صراحة.
+    if(p==='/api/reward-integration'&&req.method==='GET'){
+      if(rateLimited(req,'reward-integration',600,60*60*1000))return send(req,res,429,{error:'too many requests'});
+      const acc=findAccount(u.searchParams.get('phone')||'');
+      const deviceId=validDeviceId(String(u.searchParams.get('deviceId')||req.headers['x-device-id']||''));
+      if(!acc||!deviceId||acc.deviceId!==deviceId)return send(req,res,404,{error:'not found'});
+      ensureAccountFields(acc);
+      let offerwallUrl='';
+      const baseOfferwall=validHttpsUrl(AYET_OFFERWALL_URL);
+      if(baseOfferwall&&AYET_CALLBACK_ENABLED){
+        const sep=baseOfferwall.includes('?')?'&':'?';
+        offerwallUrl=baseOfferwall+sep+'external_identifier='+encodeURIComponent(acc.activityId)+
+          '&custom_1='+encodeURIComponent(acc.deviceId);
+      }
+      return send(req,res,200,{
+        admob:{enabled:ADMOB_SSV_ENABLED,appId:ADMOB_APP_ID,rewardedAdUnitId:ADMOB_REWARDED_AD_UNIT_ID,
+          userId:acc.activityId,customData:acc.activityId+':'+acc.deviceId},
+        ayet:{enabled:!!offerwallUrl,offerwallUrl},
+        offerwallUrl});
+    }
     // الحسابات والإحالات المحمية: 5 لصاحب الرابط و3 للصديق تظهر معلقة فورًا وغير قابلة للاستخدام
     if(p==='/api/accounts'&&req.method==='POST'){
       if(rateLimited(req,'register',120,60*60*1000))return send(req,res,429,{error:'too many requests'});
@@ -1245,6 +1320,7 @@ const server=http.createServer(async(req,res)=>{
     }
     // نشاط حقيقي مؤكد: callback من شبكة إعلانات/مهام بسرّ خادمي فقط. لو السر غير مضبوط فالمسار غير مفعّل.
     if(p==='/api/activity/callback'&&req.method==='POST'){
+      if(rateLimited(req,'activity-callback',300,60*1000))return send(req,res,429,{error:'too many requests'});
       if(!ACTIVITY_CALLBACK_SECRET)return send(req,res,501,{error:'activity callback not linked yet'});
       if(!safeEqual(req.headers['x-activity-secret']||'',ACTIVITY_CALLBACK_SECRET))return send(req,res,401,{error:'unauthorized'});
       const b=await body(req);
@@ -1409,6 +1485,12 @@ const server=http.createServer(async(req,res)=>{
           recordChargeback('rejected_reversal_account_mismatch',{applied:false,phone:acc.phone,externalIdentifier:externalId});
           return send(req,res,200,{ok:true,credited:false,reversed:false,reason:'reversal_account_mismatch',reversedCoins:0});
         }
+        // إعادة إرسال نفس الخصم (نفس المعاملة ونفس المبلغ) من ayeT عند ضياع الرد
+        // لا تخصم مرة ثانية؛ خصم لاحق بمبلغ مختلف فقط يطبق الباقي حتى حد ما مُنح.
+        const previousCb=db.activityTransactions[chargebackKey];
+        if(previousCb&&previousCb.applied&&Number.isFinite(rawAmount)&&
+          Number(previousCb.currencyAmount)===rawAmount)
+          return send(req,res,200,{ok:true,duplicate:true,reversed:true,reversedCoins:0,balance:acc.coins,coinDebt:acc.coinDebt});
         const alreadyReversed=Number(original.reversedCoinsTotal)||0;
         const reversible=Math.max(0,original.creditedCoins-alreadyReversed);
         if(reversible<=0){
@@ -1460,7 +1542,8 @@ const server=http.createServer(async(req,res)=>{
           original.reversedCoinsTotal=chargebackApplied;
           original.status=chargebackApplied>=credited?'reversed':'partially_reversed';
           recordChargeback('reversal_confirmed',{applied:true,phone:acc.phone,externalIdentifier:heldCb.externalIdentifier,
-            reversedCoins:chargebackApplied,debitedCoins:result.debited,debtAdded:result.debtAdded,appliedOnConversion:true});
+            reversedCoins:chargebackApplied,debitedCoins:result.debited,debtAdded:result.debtAdded,appliedOnConversion:true,
+            currencyAmount:heldCb.currencyAmount===undefined?null:heldCb.currencyAmount});
         }
       }
       tryUnlockReferral(acc);save();
@@ -1774,7 +1857,8 @@ const server=http.createServer(async(req,res)=>{
     }
     // صفحة رابط الإحالة العام: زر التحميل من إعداد تحديث التطبيق في اللوحة، أو APP_DOWNLOAD_URL احتياطيًا.
     const refMatch=p.match(/^\/ref\/([A-Za-z0-9-]+)$/);
-    if(refMatch&&req.method==='GET'){
+    if(refMatch&&(req.method==='GET'||req.method==='HEAD')){
+      if(rateLimited(req,'ref-page',300,60*1000))return send(req,res,429,{error:'too many requests'});
       const code=refMatch[1].toUpperCase();
       const downloadUrl=publicAppUpdate(req).downloadUrl||validHttpsUrl(process.env.APP_DOWNLOAD_URL||'');
       const validDownload=!!downloadUrl;
@@ -1782,31 +1866,52 @@ const server=http.createServer(async(req,res)=>{
       const html='<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>JO Data 👑</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(circle at top,#7a0d16,#2b0207 70%);color:#fff;font-family:Arial,sans-serif;padding:20px;box-sizing:border-box}.card{width:min(430px,100%);text-align:center;background:rgba(255,255,255,.08);border:1px solid rgba(255,215,120,.55);border-radius:28px;padding:34px 24px;box-shadow:0 24px 70px rgba(0,0,0,.45)}h1{margin:0 0 8px;color:#ffd778;font-size:42px}p{line-height:1.8;color:#fff4d6}.code{direction:ltr;font-size:28px;font-weight:800;letter-spacing:2px;background:#fff;color:#6d0711;border-radius:16px;padding:14px;margin:20px 0}.btn{display:block;background:linear-gradient(135deg,#ffd778,#c9922e);color:#3a050b;text-decoration:none;font-weight:800;border-radius:16px;padding:16px;margin-top:18px}.note{font-size:14px;opacity:.9}</style></head><body><main class="card"><h1>JO Data 👑</h1><p>أهلًا بيك في JO Data لطلب باقات الإنترنت وكسب الكوينز.</p><p>كود دعوة صاحب الرابط:</p><div class="code">'+escapeHtml(code)+'</div>'+downloadButton+'<p class="note">بعد تثبيت التطبيق وفتحه، استخدم كود الدعوة ده عند التسجيل. مكافأة الدعوة بتظهر معلقة، وبتتفتح بعد إثبات رقمك وإتمام نشاط حقيقي مؤكد أو أول طلب مدفوع مؤكد.</p></main><script>try{localStorage.setItem("joDataReferralCode","'+escapeHtml(code)+'")}catch(e){}</script></body></html>';
       res.writeHead(200,Object.assign({'Content-Type':'text/html; charset=utf-8',
         'Content-Security-Policy':"default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"},securityHeaders(req)));
-      return res.end(html);
+      return res.end(req.method==='HEAD'?undefined:html);
     }
     // تنزيل التطبيق من دومين JO Data نفسه باسم واضح jo-data.apk (مش اسم خدمة استضافة).
+    // يدعم Range (استئناف التنزيل) عشان اتصال موبايل ضعيف ما يبدأش من الصفر كل مرة.
     if((p==='/download/jo-data.apk'||p==='/jo-data.apk')&&(req.method==='GET'||req.method==='HEAD')){
       if(rateLimited(req,'apk-download',120,60*1000))return send(req,res,429,{error:'too many requests'});
       const apkFile=hostedApkFile();
       if(!apkFile)return send(req,res,404,{error:'not found'});
       let size=0;try{size=fs.statSync(apkFile).size;}catch(e){return send(req,res,404,{error:'not found'});}
-      res.writeHead(200,Object.assign({
+      let start=0,end=size-1,partial=false;
+      const rangeMatch=/^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range||'').trim());
+      if(rangeMatch&&(rangeMatch[1]!==''||rangeMatch[2]!=='')){
+        if(rangeMatch[1]===''){ // آخر N بايت
+          const suffix=Number(rangeMatch[2]);
+          if(suffix>0){start=Math.max(0,size-suffix);partial=true;}
+        }else{
+          start=Number(rangeMatch[1]);
+          end=rangeMatch[2]===''?size-1:Math.min(Number(rangeMatch[2]),size-1);
+          if(start<size&&end>=start)partial=true;
+          else{
+            res.writeHead(416,Object.assign({'Content-Range':'bytes */'+size},securityHeaders(req)));
+            return res.end();
+          }
+        }
+      }
+      const headers=Object.assign({
         'Content-Type':'application/vnd.android.package-archive',
         'Content-Disposition':'attachment; filename="jo-data.apk"',
-        'Content-Length':size,
-        'Cache-Control':'public, max-age=300'},securityHeaders(req),{'Cache-Control':'public, max-age=300'}));
+        'Accept-Ranges':'bytes',
+        'Content-Length':end-start+1,
+        'Cache-Control':'public, max-age=300'},securityHeaders(req),{'Cache-Control':'public, max-age=300'});
+      if(partial)headers['Content-Range']='bytes '+start+'-'+end+'/'+size;
+      res.writeHead(partial?206:200,headers);
       if(req.method==='HEAD')return res.end();
-      const stream=fs.createReadStream(apkFile);
+      const stream=fs.createReadStream(apkFile,{start,end});
       stream.on('error',()=>{try{res.destroy();}catch(e){}});
       return stream.pipe(res);
     }
-    if(p==='/admin'&&req.method==='GET'){
+    if(p==='/admin'&&(req.method==='GET'||req.method==='HEAD')){
+      if(rateLimited(req,'admin-page',120,60*1000))return send(req,res,429,{error:'too many requests'});
       const adminPaths=[path.join(__dirname,'admin.html'),path.join(__dirname,'public','admin.html')];
       const adminFile=adminPaths.find(f=>fs.existsSync(f));
       if(!adminFile)return send(req,res,404,{error:'admin.html not found'});
       res.writeHead(200,Object.assign({'Content-Type':'text/html; charset=utf-8',
         'Content-Security-Policy':"default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"},securityHeaders(req)));
-      return res.end(fs.readFileSync(adminFile));
+      return res.end(req.method==='HEAD'?undefined:fs.readFileSync(adminFile));
     }
     return send(req,res,404,{error:'not found'});
   }catch(e){

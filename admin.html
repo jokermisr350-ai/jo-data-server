@@ -197,23 +197,23 @@ label{font-weight:700}
     <!-- تحديث التطبيق -->
     <section id="tab-appUpdate" class="card hidden" aria-labelledby="appUpdateTitle">
       <h2 id="appUpdateTitle">تنبيه تحديث التطبيق 👑</h2>
-      <p class="muted">لما تنزّل نسخة جديدة: اكتب رقمها واسمها وحط رابط تنزيلها الحقيقي، والعملاء اللي عندهم نسخة أقدم هيشوفوا تنبيه «في نسخة جديدة» مع زرار «حدّث دلوقتي» وزرار «بعدين». التحديث اختياري ومش بيقفل التطبيق على حد.</p>
-      <p class="muted small">رابط التنزيل الرسمي باسم التطبيق: <span dir="ltr">https://jo-data-server-production.up.railway.app/download/jo-data.apk</span> — سيب الخانات فاضية وهيتعلن تلقائيًا أحدث إصدار مستضاف على السيرفر، فمش هيظهر تنبيه للي عنده نفس النسخة. الرابط لازم يبدأ بـ https://</p>
+      <p class="muted">إعداد التحديث بيتظبط تلقائيًا مع كل نسخة جديدة تترفع على السيرفر، من غير ما تكتب أو تحفظ حاجة هنا. العملاء اللي عندهم نسخة أقدم هيشوفوا تنبيه «في نسخة جديدة» مع زرار «حدّث دلوقتي» وزرار «بعدين»، واللي حدّث لآخر نسخة مش هيشوف التنبيه. التحديث اختياري ومش بيقفل التطبيق على حد.</p>
+      <p class="muted small">رابط التنزيل الرسمي باسم التطبيق: <span dir="ltr">https://jo-data-server-production.up.railway.app/download/jo-data.apk</span> — الخانات اللي تحت للعرض فقط وبتعكس أحدث إصدار مستضاف على السيرفر تلقائيًا.</p>
       <div class="row">
         <label for="updCode">رقم الإصدار (مثال: 47)</label>
-        <input id="updCode" inputmode="numeric" autocomplete="off" placeholder="47">
+        <input id="updCode" inputmode="numeric" autocomplete="off" placeholder="47" readonly aria-readonly="true">
       </div>
       <div class="row">
         <label for="updName">اسم الإصدار الظاهر (مثال: 5.6)</label>
-        <input id="updName" autocomplete="off" placeholder="5.6">
+        <input id="updName" autocomplete="off" placeholder="5.6" readonly aria-readonly="true">
       </div>
       <div class="row">
         <label for="updUrl">رابط تنزيل النسخة الجديدة</label>
-        <input id="updUrl" inputmode="url" autocomplete="off" placeholder="https://…" dir="ltr">
+        <input id="updUrl" inputmode="url" autocomplete="off" placeholder="https://…" dir="ltr" readonly aria-readonly="true">
       </div>
       <div class="row" style="margin-top:10px">
         <button id="updReloadBtn" type="button" class="ghost">تحميل الإعداد الحالي</button>
-        <button id="updSaveBtn" type="button" class="ok">حفظ إعداد التحديث</button>
+        <button id="updSaveBtn" type="button" class="ok" disabled aria-disabled="true">بيتظبط تلقائيًا ✓</button>
       </div>
       <p id="updMsg" role="status" class="muted small">لسه ما اتحمّلش إعداد التحديث الحالي.</p>
     </section>
@@ -671,18 +671,22 @@ function publishCatalog(){
 }
 
 /* ===== تحديث التطبيق ===== */
-function renderAppUpdate(u){
+function renderAppUpdate(u,source){
   u=u||{};
   $('updCode').value=u.latestVersionCode||0;
   $('updName').value=u.latestVersionName||'';
   $('updUrl').value=u.downloadUrl||'';
-  $('updMsg').textContent=(u.latestVersionCode>0&&u.downloadUrl)
-    ?('التنبيه شغال: العملاء على نسخة أقدم من '+(u.latestVersionName||u.latestVersionCode)+' هيشوفوا تنبيه التحديث.')
-    :'التنبيه واقف دلوقتي: محتاج رقم إصدار ورابط تنزيل https عشان يظهر للعملاء.';
+  if(source==='hosted'&&u.latestVersionCode>0&&u.downloadUrl){
+    $('updMsg').textContent='الإعداد التلقائي شغال: أحدث نسخة مستضافة هي '+(u.latestVersionName||u.latestVersionCode)+'، والعملاء على نسخة أقدم هيشوفوا تنبيه التحديث، واللي على نفس النسخة مش هيشوفه.';
+  }else if(u.latestVersionCode>0&&u.downloadUrl){
+    $('updMsg').textContent='التنبيه شغال بإعداد احتياطي: العملاء على نسخة أقدم من '+(u.latestVersionName||u.latestVersionCode)+' هيشوفوا تنبيه التحديث.';
+  }else{
+    $('updMsg').textContent='التنبيه واقف دلوقتي: مفيش نسخة مستضافة معلنة للعملاء.';
+  }
 }
 function loadAppUpdate(){
   return api('/api/owner/app-update').then(function(res){
-    if(res.ok)renderAppUpdate(res.data.appUpdate);
+    if(res.ok)renderAppUpdate(res.data.appUpdate,res.data.source);
     else $('updMsg').textContent='مش قادرين نحمّل إعداد التحديث: '+String(res.data.error||errText(res,'إعداد التحديث'));
   });
 }
@@ -699,7 +703,7 @@ function saveAppUpdate(){
     return runAction(function(){
       return api('/api/owner/app-update',{method:'PUT',body:{latestVersionCode:Number(code),latestVersionName:name,downloadUrl:url}})
       .then(function(res){
-        if(res.ok){renderAppUpdate(res.data.appUpdate);toast('اتحفظ إعداد تحديث التطبيق ✓','ok');}
+        if(res.ok){renderAppUpdate(res.data.appUpdate,res.data.source);toast('اتحفظ إعداد تحديث التطبيق ✓','ok');}
         else toast('السيرفر رفض الحفظ: '+String(res.data.error||errText(res,'إعداد التحديث')),'err');
       });
     });

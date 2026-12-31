@@ -15,8 +15,9 @@
 //   APP_DOWNLOAD_URL: رابط تحميل التطبيق الاحتياطي لصفحة /ref لو إعداد تحديث التطبيق في اللوحة فاضي (https فقط).
 //   ملف jo-data.apk جنب هذا الملف يُقدَّم من دومين السيرفر نفسه على /download/jo-data.apk
 //   (و/jo-data.apk) باسم تنزيل واضح jo-data.apk، حتى يرى العميل اسم JO Data لا اسم خدمة استضافة.
-//   إعداد تحديث التطبيق (أحدث إصدار + رابط التنزيل) يُحفظ في البيانات ويُدار من لوحة المالك،
-//   ويُعلن للعملاء عبر GET /api/app-version. من غير رابط https حقيقي لا يظهر تنبيه تحديث.
+//   إعلان تحديث التطبيق تلقائي من النسخة المستضافة هنا (jo-data.apk + HOSTED_APK_VERSION_*)
+//   عبر GET /api/app-version، من غير أي ضبط يدوي من لوحة المالك. إعداد اللوحة القديم
+//   احتياطي فقط لو ملف الـAPK المستضاف مش موجود، ولا يغطي نسخة مستضافة أحدث أبدًا.
 //   CORS_ALLOWED_ORIGINS: أصول إضافية مسموحة مفصولة بفواصل (غير file/null وlocalhost ونفس الأصل).
 //   ADMOB_*, AYET_* كما في أقسامها أسفل. بدون مفاتيح شركات تظل callbacks مقفولة.
 //   CATALOG_MIN_TOTAL_BUNDLES / CATALOG_MIN_PER_CARRIER: حد أدنى لنشر كتالوج (افتراضي 20 / 3) ضد اللصق الناقص.
@@ -60,7 +61,9 @@ const DB_FILE=process.env.DATA_FILE||process.env.DB_FILE||(process.env.DATA_DIR?
 const DB_BAK_FILE=DB_FILE+'.bak';
 const CATALOG_SEED_FILE=process.env.CATALOG_SEED_FILE||path.join(__dirname,'catalog.seed.json');
 // النسخة المستضافة على السيرفر نفسه (jo-data.apk جنب هذا الملف أو في public/).
-// عند استبدال الملف بنسخة أحدث حدّث الرقمين دول معاه في نفس الرفع.
+// آلية الإصدار الثابتة: مع كل نسخة جديدة استبدل jo-data.apk وحدّث الرقمين دول
+// في نفس الـCommit/الرفع؛ بعد نشر Railway تُعلن تلقائيًا من /api/app-version
+// برابط الدومين، وتعرضها لوحة المالك للقراءة فقط من غير حفظ يدوي.
 const HOSTED_APK_VERSION_CODE=47;
 const HOSTED_APK_VERSION_NAME='5.6';
 const HOSTED_APK_PATHS=[path.join(__dirname,'jo-data.apk'),path.join(__dirname,'public','jo-data.apk')];
@@ -333,20 +336,31 @@ function normalizeAppUpdate(v){
     latestVersionName:/^[0-9]+(\.[0-9]+){0,3}$/.test(name)?name:'',
     downloadUrl:validHttpsUrl(o.downloadUrl)};
 }
-function publicAppUpdate(req){
-  const u=normalizeAppUpdate(db.appUpdate);
-  // رابط تجربة قديم على نطاق خدمة استضافة خارجية (muse.ai) لا يُعلن للعملاء أبدًا:
-  // كان هيخلي رسالة التحديث تفضل تظهر حتى بعد تنزيل أحدث نسخة حقيقية.
-  let host='';try{host=new URL(u.downloadUrl).hostname;}catch(e){}
-  if(u.latestVersionCode>0&&u.downloadUrl&&host!=='muse.ai')
-    return {latestVersionCode:u.latestVersionCode,latestVersionName:u.latestVersionName,downloadUrl:u.downloadUrl};
-  // من غير إعداد صالح من اللوحة: أعلن النسخة المستضافة على دومين السيرفر نفسه،
-  // فاللي عنده نفس النسخة ما يشوفش تنبيه، والتنبيه يظهر بس لما في أحدث حقيقي.
+function hostedAppUpdate(req){
   const reqHost=String((req&&req.headers&&req.headers.host)||'').trim();
   if(hostedApkFile()&&/^[A-Za-z0-9.-]+(:\d+)?$/.test(reqHost))
     return {latestVersionCode:HOSTED_APK_VERSION_CODE,latestVersionName:HOSTED_APK_VERSION_NAME,
       downloadUrl:'https://'+reqHost+'/download/jo-data.apk'};
+  return null;
+}
+function publicAppUpdate(req){
+  // النسخة المستضافة على دومين JO Data هي المصدر التلقائي الرسمي دائمًا.
+  // أي إعداد يدوي قديم في البيانات لا يغطيها، حتى لا تفضل رسالة تحديث غلط
+  // ظاهرة بعد ما العميل يثبت أحدث نسخة، وحتى لا يحتاج المالك ضبط اللوحة كل مرة.
+  const hosted=hostedAppUpdate(req);
+  if(hosted)return hosted;
+  // احتياطي فقط لو ملف الـAPK المستضاف مفقود. رابط تجربة قديم على muse.ai
+  // لا يُعلن للعملاء أبدًا لأنه كان يسبب رسالة تحديث لا تنتهي.
+  const u=normalizeAppUpdate(db.appUpdate);
+  let host='';try{host=new URL(u.downloadUrl).hostname;}catch(e){}
+  if(u.latestVersionCode>0&&u.downloadUrl&&host!=='muse.ai')
+    return {latestVersionCode:u.latestVersionCode,latestVersionName:u.latestVersionName,downloadUrl:u.downloadUrl};
   return {latestVersionCode:0,latestVersionName:'',downloadUrl:''};
+}
+function appUpdateSource(req){
+  if(hostedAppUpdate(req))return 'hosted';
+  const u=publicAppUpdate(req);
+  return u.latestVersionCode>0&&u.downloadUrl?'manual-fallback':'none';
 }
 function cairoDay(d){return new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Cairo',year:'numeric',month:'2-digit',day:'2-digit'}).format(d||new Date());}
 function accountByRef(code){
@@ -989,15 +1003,15 @@ const server=http.createServer(async(req,res)=>{
     if(mutating&&!storageReady())
       return send(req,res,503,{ok:false,error:'التخزين مش متاح دلوقتي، جرّب تاني بعد شوية',code:'storage_unavailable'});
     if(p==='/api/health')return send(req,res,200,{ok:true,app:'JO Data',online:onlineCount(),storage:storageStatus,catalogVersion:db.catalog.version||0,admobAppId:ADMOB_APP_ID,admobRewardedAdUnitId:ADMOB_REWARDED_AD_UNIT_ID,admobSsvEnabled:ADMOB_SSV_ENABLED,ayetCallbackEnabled:AYET_CALLBACK_ENABLED,dailyGiftConfigured:true,dailyGiftStreakRewards:DAILY_GIFT_STREAK_REWARDS,wheelMaxSpinsPerDay:WHEEL_MAX_SPINS_PER_DAY,wheelActivityPerSpin:WHEEL_ACTIVITY_PER_SPIN,wheelPrizeCoins:WHEEL_PRIZE_COINS});
-    // إصدار التطبيق: التطبيق يقارن رقمه بأحدث رقم معلن، ويعرض تنبيهًا اختياريًا
-    // بس لو في نسخة أحدث ورابط تنزيل https حقيقي مضبوط من لوحة المالك.
+    // إصدار التطبيق: التطبيق يقارن رقمه بالنسخة المستضافة المعلنة تلقائيًا،
+    // ويعرض تنبيهًا اختياريًا بس لو في نسخة أحدث ورابط تنزيل https حقيقي.
     if(p==='/api/app-version'&&req.method==='GET'){
       if(rateLimited(req,'app-version',600,60*1000))return send(req,res,429,{error:'too many requests'});
       return send(req,res,200,publicAppUpdate(req));
     }
     if(p==='/api/owner/app-update'&&req.method==='GET'){
       if(!(await requireOwner(req,res)))return;
-      return send(req,res,200,{appUpdate:publicAppUpdate(req)});
+      return send(req,res,200,{appUpdate:publicAppUpdate(req),source:appUpdateSource(req)});
     }
     if(p==='/api/owner/app-update'&&req.method==='PUT'){
       if(!(await requireOwner(req,res)))return;
@@ -1015,7 +1029,7 @@ const server=http.createServer(async(req,res)=>{
         return send(req,res,400,{error:'اكتب اسم الإصدار الظاهر للعميل (مثال: 5.6).'});
       db.appUpdate={latestVersionCode:code,latestVersionName:name,downloadUrl:validHttpsUrl(url)};
       save();
-      return send(req,res,200,{ok:true,appUpdate:publicAppUpdate(req)});
+      return send(req,res,200,{ok:true,appUpdate:publicAppUpdate(req),source:appUpdateSource(req)});
     }
     // الكتالوج: باقات + عروض + أكواد — قابل للتحديث من لوحة المالك مع نسخة احتياطية وإمكانية رجوع
     if(p==='/api/catalog'&&req.method==='GET'){

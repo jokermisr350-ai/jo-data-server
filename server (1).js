@@ -54,8 +54,9 @@ const ADMOB_SSV_ENABLED=process.env.ADMOB_SSV_ENABLED==='true';
 // لا تُغيّر ADMOB_SSV_KEYS_URL في الإنتاج؛ التجاوز مسموح فقط https أو http على localhost للاختبار المحلي.
 const ADMOB_SSV_KEYS_URL=process.env.ADMOB_SSV_KEYS_URL||'https://gstatic.com/admob/reward/verifier-keys.json';
 const ADMOB_REWARD_ITEM=process.env.ADMOB_REWARD_ITEM||''; // اختياري: إن ضُبط يجب أن يطابق reward_item
-// الافتراضي 1 كوينز لكل إعلان مكافئ (قرار محمد)؛ أي رفع لازم يكون صريحًا من البيئة.
-const ADMOB_MAX_COINS_PER_CALLBACK=Math.max(1,Math.min(100,parseInt(process.env.ADMOB_MAX_COINS_PER_CALLBACK,10)||1));
+// مكافأة الإعلان 1 كوينز دائمًا (قرار محمد): مقفولة في الكود، فلا ضبط بيئة
+// غلط (ADMOB_MAX_COINS_PER_CALLBACK=50 مثلًا) يقدر يكبّرها ويكسر اقتصاد الكوينز.
+const ADMOB_MAX_COINS_PER_CALLBACK=1;
 const ADMOB_SSV_MAX_AGE_MS=Math.max(60000,parseInt(process.env.ADMOB_SSV_MAX_AGE_MS,10)||24*60*60*1000);
 // --- ayeT-Studios Offerwall (السر من البيئة فقط؛ لا يُكتب أي مفتاح حقيقي في الملف) ---
 const AYET_API_KEY=process.env.AYET_API_KEY||process.env.AYET_CALLBACK_SECRET||'';
@@ -73,12 +74,16 @@ const CATALOG_SEED_FILE=process.env.CATALOG_SEED_FILE||path.join(__dirname,'cata
 // آلية الإصدار الثابتة: مع كل نسخة جديدة استبدل jo-data.apk وحدّث الرقمين دول
 // في نفس الـCommit/الرفع؛ بعد نشر Railway تُعلن تلقائيًا من /api/app-version
 // برابط الدومين، وتعرضها لوحة المالك للقراءة فقط من غير حفظ يدوي.
-const HOSTED_APK_VERSION_CODE=51;
-const HOSTED_APK_VERSION_NAME='6.0';
+const HOSTED_APK_VERSION_CODE=52;
+const HOSTED_APK_VERSION_NAME='6.1';
 const HOSTED_APK_PATHS=[path.join(__dirname,'jo-data.apk'),path.join(__dirname,'public','jo-data.apk')];
 function hostedApkFile(){return HOSTED_APK_PATHS.find(f=>{try{return fs.statSync(f).isFile();}catch(e){return false;}})||'';}
 const CORS_ALLOWED_ORIGINS=String(process.env.CORS_ALLOWED_ORIGINS||'').split(',').map(s=>s.trim()).filter(Boolean);
 const CATALOG_MIN_TOTAL_BUNDLES=Math.max(4,parseInt(process.env.CATALOG_MIN_TOTAL_BUNDLES,10)||20);
+// حد أقصى سخي (الحالي 286 باقة): لصق كتالوج ضخم بالغلط لا يحوّل تنزيل كل عميل
+// لملف ميجابايتات ولا يبطئ مطابقة الطلبات. الرفع من اللوحة فقط، فهذا حماية من الغلط.
+const CATALOG_MAX_TOTAL_BUNDLES=2000;
+const CATALOG_MAX_PER_CARRIER=1000;
 const CATALOG_MIN_PER_CARRIER=Math.max(1,parseInt(process.env.CATALOG_MIN_PER_CARRIER,10)||3);
 const OWNER_LOCK_BASE_MS=Math.max(100,parseInt(process.env.OWNER_LOCK_BASE_MS,10)||60000);
 const PRESENCE_TTL_MS=Math.max(100,parseInt(process.env.PRESENCE_TTL_MS,10)||70000);
@@ -228,6 +233,32 @@ function catalogPublishError(c){
   if(hasDangerousKey(c))return 'الكتالوج فيه مفاتيح غير مسموحة';
   if(strangePhoneInCatalog(c))
     return 'الكتالوج فيه رقم موبايل غير رقم JO Data الرسمي 01122164070';
+  // قوائم سماح صارمة: أي حقل غريب بأي اسم بديل (final_price/promoCode/coupon...)
+  // يُرفض، فلا سعر مخفي ولا كود مخفي يتسرب في الكتالوج العام بأي صياغة.
+  const TOP_KEYS=['announcement','discountPercent','note','updatedAt','version','carriers','settings'];
+  for(const f of Object.keys(c))
+    if(!TOP_KEYS.includes(f))return 'حقل غير مسموح في الكتالوج: '+f;
+  const SETTINGS_KEYS=['shopName','walletType','walletNumber','whatsappNumber','announcement','welcomeBonusCoins','bundleDiscountPercent','discountPercent','appLink'];
+  if(isPlainObject(c.settings))
+    for(const f of Object.keys(c.settings))
+      if(!SETTINGS_KEYS.includes(f))return 'حقل غير مسموح في settings: '+f;
+  const CARRIER_KEYS_ALLOWED=['name','bundles','offers','freeCodes'];
+  const BUNDLE_KEYS=['id','name','price','validity','details','section','activationCode','activationSteps','needsConfirmation'];
+  const OFFER_KEYS=['title','status','details','code','steps'];
+  for(const k of CARRIER_KEYS){
+    const car=c.carriers[k];
+    for(const f of Object.keys(car))
+      if(!CARRIER_KEYS_ALLOWED.includes(f))return 'حقل غير مسموح في شركة '+k+': '+f;
+    for(const bun of car.bundles)
+      for(const f of Object.keys(bun))
+        if(!BUNDLE_KEYS.includes(f))return 'حقل غير مسموح في باقة «'+bun.name+'» في '+k+': '+f;
+    for(const field of ['offers','freeCodes'])
+      if(Array.isArray(car[field]))
+        for(const item of car[field])
+          if(isPlainObject(item))
+            for(const f of Object.keys(item))
+              if(!OFFER_KEYS.includes(f))return 'حقل غير مسموح في '+field+' في '+k+': '+f;
+  }
   for(const [f,v] of Object.entries(c))
     if(/discount/i.test(f)&&Number(v)!==0)
       return f+' لازم يكون 0: الأسعار رسمية من غير خصم';
@@ -331,6 +362,11 @@ function catalogPublishError(c){
   }
   if(total<CATALOG_MIN_TOTAL_BUNDLES)
     return 'الكتالوج شبه فارغ: '+total+' باقة فقط (الحد الأدنى '+CATALOG_MIN_TOTAL_BUNDLES+') — غالبًا اللصق اتقطع';
+  if(total>CATALOG_MAX_TOTAL_BUNDLES)
+    return 'الكتالوج ضخم جدًا: '+total+' باقة (الحد الأقصى '+CATALOG_MAX_TOTAL_BUNDLES+') — غالبًا لصق غلط';
+  for(const k of CARRIER_KEYS)
+    if(c.carriers[k].bundles.length>CATALOG_MAX_PER_CARRIER)
+      return 'باقات '+k+' كتير جدًا ('+c.carriers[k].bundles.length+'، الحد الأقصى '+CATALOG_MAX_PER_CARRIER+')';
   return null;
 }
 function emptyCatalog(){
@@ -418,7 +454,13 @@ db.appUpdate=normalizeAppUpdate(db.appUpdate);
   const cleanList=(list,isRedemption)=>list.filter(o=>{
     if(!isPlainObject(o)||typeof o.id!=='string'||!o.id||!normalizePhone(o.phone))return false;
     o.phone=normalizePhone(o.phone);
-    if(typeof o.status!=='string'||!o.status)o.status='pending';
+    const allowedStatuses=isRedemption?['pending','approved','done','rejected','cancelled']
+      :['pending','confirmed','done','cancelled','rejected'];
+    if(!allowedStatuses.includes(o.status))o.status='pending';
+    // تاريخ تالف مخزّن لا يوقّع الاستبدال/التتبع (cairoDay على تاريخ غير صالح يرمي):
+    // يتحسب من دلوقتي، فالمعلق يفضل محسوبًا في حد اليوم بدل ما يفلت منه.
+    if(!Number.isFinite(Date.parse(o.createdAt||'')))o.createdAt=new Date().toISOString();
+    if(o.updatedAt!==undefined&&!Number.isFinite(Date.parse(o.updatedAt||'')))o.updatedAt=o.createdAt;
     if(isRedemption){
       o.coins=Math.max(0,Math.floor(Number(o.coins)||0));
       o.egp=o.coins/20;
@@ -449,21 +491,90 @@ db.appUpdate=normalizeAppUpdate(db.appUpdate);
   if(isPlainObject(db.catalog)&&db.catalog.discountPercent!==undefined&&db.catalog.discountPercent!==0)
     db.catalog.discountPercent=0;
   if(isPlainObject(db.catalog)){
+    // تنضيف أي حقول غريبة محفوظة من قبل قوائم السماح (سعر/كود مخفي بأي اسم بديل)،
+    // ونفس قواعد النشر على المخزّن: لا رقم غريب ولا شركة زيادة ولا رابط غير https
+    // يفضل معروضًا للعملاء لمجرد إنه اتحفظ قبل ما القفل يتعمل.
+    const TOP_KEYS=['announcement','discountPercent','note','updatedAt','version','carriers','settings'];
+    for(const f of Object.keys(db.catalog))if(!TOP_KEYS.includes(f))delete db.catalog[f];
+    if(typeof db.catalog.version!=='number'||!Number.isFinite(db.catalog.version))db.catalog.version=0;
+    if(db.catalog.updatedAt!==undefined&&typeof db.catalog.updatedAt!=='string')delete db.catalog.updatedAt;
+    for(const field of ['announcement','note']){
+      if(db.catalog[field]!==undefined&&
+         (typeof db.catalog[field]!=='string'||strangePhoneInCatalog(db.catalog[field])))
+        db.catalog[field]='';
+      else if(typeof db.catalog[field]==='string')db.catalog[field]=db.catalog[field].slice(0,1000);
+    }
+    if(isPlainObject(db.catalog.settings)){
+      const SETTINGS_KEYS=['shopName','walletType','walletNumber','whatsappNumber','announcement','welcomeBonusCoins','bundleDiscountPercent','discountPercent','appLink'];
+      const st=db.catalog.settings;
+      for(const f of Object.keys(st)){
+        if(!SETTINGS_KEYS.includes(f)){delete st[f];continue;}
+        if(st[f]&&typeof st[f]==='object'){delete st[f];continue;}
+        if(typeof st[f]==='string'&&strangePhoneInCatalog(st[f])){delete st[f];continue;}
+        if(typeof st[f]==='string')st[f]=st[f].slice(0,1000);
+      }
+      if(st.appLink!==undefined&&st.appLink!==''&&!validHttpsUrl(st.appLink))delete st.appLink;
+    }else if(db.catalog.settings!==undefined)delete db.catalog.settings;
     for(const f of Object.keys(db.catalog))
       if(/discount/i.test(f)&&Number(db.catalog[f])!==0)db.catalog[f]=0;
-    if(isPlainObject(db.catalog.carriers))
-      for(const car of Object.values(db.catalog.carriers)){
-        if(!isPlainObject(car)||!Array.isArray(car.bundles))continue;
+    if(isPlainObject(db.catalog.carriers)){
+      for(const k of Object.keys(db.catalog.carriers))
+        if(!CARRIER_KEYS.includes(k))delete db.catalog.carriers[k];
+      for(const k of CARRIER_KEYS){
+        const car=db.catalog.carriers[k];
+        if(!isPlainObject(car))continue;
+        for(const f of Object.keys(car))
+          if(!['name','bundles','offers','freeCodes'].includes(f))delete car[f];
+        if(typeof car.name!=='string'||!car.name.trim()||strangePhoneInCatalog(car.name))car.name=k;
+        else car.name=car.name.slice(0,60);
+        for(const field of ['offers','freeCodes']){
+          if(car[field]!==undefined&&!Array.isArray(car[field])){car[field]=[];continue;}
+          if(!Array.isArray(car[field]))continue;
+          car[field]=car[field].slice(0,100).filter(item=>{
+            if(typeof item==='string')return !strangePhoneInCatalog(item);
+            if(!isPlainObject(item))return false;
+            for(const f of Object.keys(item)){
+              if(!['title','status','details','code','steps'].includes(f)){delete item[f];continue;}
+              if(typeof item[f]!=='string'||strangePhoneInCatalog(item[f]))item[f]='';
+              else item[f]=item[f].slice(0,6000);
+            }
+            return true;
+          });
+        }
+        if(!Array.isArray(car.bundles))continue;
+        const seenNames=new Set();
+        car.bundles=car.bundles.filter(bun=>{
+          if(!isPlainObject(bun))return true; // الشكل التالف يعالجه فحص الأساس بالرجوع للـseed
+          if(typeof bun.price==='number'&&bun.price>100000)return false;
+          if(typeof bun.name==='string'){
+            if(strangePhoneInCatalog(bun.name))
+              bun.name=bun.name.replace(/(?:\+20|0020)?01[0125][\d\s\-()]{8,}/g,'').trim();
+            const nameKey=bun.name.trim();
+            if(seenNames.has(nameKey))return false;
+            seenNames.add(nameKey);
+          }
+          return true;
+        });
         for(const bun of car.bundles){
           if(!isPlainObject(bun))continue;
           for(const f of Object.keys(bun)){
+            if(!['id','name','price','validity','details','section','activationCode','activationSteps','needsConfirmation'].includes(f)){delete bun[f];continue;}
             if(/(sale|offer|final|special|discounted|new|old|after|before)[a-z]*price|price[a-z]*(sale|offer|final|special|discount|after|before)/i.test(f))delete bun[f];
             else if(/^(code|ussd|dial.*|activation(?!steps$).*)$/i.test(f)&&f!=='activationCode')delete bun[f];
             else if(/discount/i.test(f)&&Number(bun[f])!==0)delete bun[f];
           }
-          if(typeof bun.activationCode==='string'&&bun.activationCode.trim())bun.activationCode='';
+          if(bun.id!==undefined&&typeof bun.id!=='string'&&typeof bun.id!=='number')delete bun.id;
+          for(const field of ['validity','details','section','activationSteps']){
+            if(bun[field]===undefined)continue;
+            if(typeof bun[field]!=='string'||strangePhoneInCatalog(bun[field]))bun[field]='';
+            else bun[field]=bun[field].slice(0,2000);
+          }
+          if(bun.needsConfirmation!==undefined&&typeof bun.needsConfirmation!=='boolean')
+            bun.needsConfirmation=!!bun.needsConfirmation;
+          if(bun.activationCode!==undefined&&bun.activationCode!=='')bun.activationCode='';
         }
       }
+    }
   }
 })();
 // لو المحفوظ ناقص أو نسخة seed أعلى، نستخدم seed الكامل
@@ -553,11 +664,22 @@ function ensureAccountFields(a){
   a.earnedCoins=a.coins-a.purchasedCoins;
   if(typeof a.pendingCoins!=='number'||!Number.isFinite(a.pendingCoins))a.pendingCoins=0;
   a.pendingCoins=Math.max(0,Math.floor(a.pendingCoins));
-  if(typeof a.referrals!=='number')a.referrals=0;
+  if(typeof a.referrals!=='number'||!Number.isFinite(a.referrals))a.referrals=0;
+  a.referrals=Math.max(0,Math.floor(a.referrals));
   if(typeof a.phoneVerified!=='boolean')a.phoneVerified=false;
   if(a.deviceVerified||a.verified)a.phoneVerified=true; // توحيد أسماء الإثبات القديمة
-  if(typeof a.confirmedActivity!=='number')a.confirmedActivity=0;
-  if(typeof a.dailyEarned!=='number')a.dailyEarned=0;
+  if(typeof a.confirmedActivity!=='number'||!Number.isFinite(a.confirmedActivity))a.confirmedActivity=0;
+  a.confirmedActivity=Math.max(0,Math.floor(a.confirmedActivity));
+  // عداد يومي سالب مخزّن كان هيكبّر غرفة حد الـ100؛ والمعلقة أكبر من 5/3 لا تُفتح.
+  if(typeof a.dailyEarned!=='number'||!Number.isFinite(a.dailyEarned))a.dailyEarned=0;
+  a.dailyEarned=Math.max(0,Math.floor(a.dailyEarned));
+  if(typeof a.referralPendingFriendCoins!=='number'||!Number.isFinite(a.referralPendingFriendCoins))
+    a.referralPendingFriendCoins=0;
+  a.referralPendingFriendCoins=Math.max(0,Math.min(REFERRAL_FRIEND_COINS,Math.floor(a.referralPendingFriendCoins)));
+  if(typeof a.referralPendingOwnerCoins!=='number'||!Number.isFinite(a.referralPendingOwnerCoins))
+    a.referralPendingOwnerCoins=0;
+  a.referralPendingOwnerCoins=Math.max(0,Math.min(REFERRAL_OWNER_COINS,Math.floor(a.referralPendingOwnerCoins)));
+  if(!Number.isFinite(Date.parse(a.createdAt||'')))a.createdAt=new Date().toISOString();
   if(!a.dailyEarnedDate)a.dailyEarnedDate=cairoDay();
   if(!a.activityId||typeof a.activityId!=='string')a.activityId='JOACT-'+crypto.randomBytes(12).toString('hex');
   if(typeof a.coinDebt!=='number'||!Number.isFinite(a.coinDebt))a.coinDebt=0;
@@ -727,12 +849,17 @@ function buildReferralStatsMap(){
   return map;
 }
 function publicAccount(a){
-  resetDailyCounters(a);
+  const today=resetDailyCounters(a);
   const stats=referralStats(a);
+  // تقدم اليوم للعميل نفسه فقط (عجلة/هدية يومية/دين كوينز): أرقام صحيحة
+  // منقّاة في ensureAccountFields، وبلا أي معرّف جهاز أو سر في الرد.
   return {phone:a.phone,name:a.name||'',coins:a.coins,earnedCoins:a.earnedCoins,purchasedCoins:a.purchasedCoins,pendingCoins:a.pendingCoins,refCode:a.refCode,
     referrals:a.referrals,invitedCount:stats.invitedCount,pendingReferralCount:stats.pendingCount,
     referralStats:stats,phoneVerified:isVerified(a),confirmedActivity:a.confirmedActivity,
     activityId:a.activityId,dailyEarned:a.dailyEarned,dailyEarnedDate:a.dailyEarnedDate,
+    activityToday:a.activityToday,wheelSpinsToday:a.wheelSpinsToday,
+    dailyGiftStreak:a.dailyGiftStreak,dailyGiftClaimedToday:a.dailyGiftDate===today,
+    coinDebt:a.coinDebt,
     referralPending:!!a.referralPending,welcomeGiftClaimed:!!a.welcomeGiftClaimedAt,createdAt:a.createdAt||''};
 }
 function adminAccount(a,statsMap){
@@ -1014,7 +1141,8 @@ function lookupOrderBundle(b){
 // ---------- AdMob rewarded SSV ----------
 // صيغة الربط المطلوبة من التطبيق عند عرض الإعلان المكافئ:
 //   user_id     = account.activityId
-//   custom_data = account.activityId + ':' + account.deviceId
+//   custom_data = account.activityId (من غير deviceId؛ الصيغة القديمة
+//   activityId:deviceId لسه مقبولة في الـcallback لو الجهاز مطابق)
 let admobKeysCache={at:0,keys:{}};
 let admobKeysInFlight=null;
 let admobKeysLastFailAt=0;
@@ -1109,7 +1237,7 @@ async function verifyAdmobSsv(req){
   return params;
 }
 // ---------- ayeT-Studios Offerwall S2S ----------
-// التطبيق يمرّر external_identifier=account.activityId، واختياريًا custom_1=deviceId.
+// التطبيق يمرّر external_identifier=account.activityId فقط (deviceId مفتاح حساب لا يخرج لشركة خارجية).
 // التوقيع: header X-Ayetstudios-Security-Hash = HMAC-SHA256 بالمفتاح، على query بعد ترتيب الأسماء
 // بايت-بايت وإعادة ترميزها بقواعد PHP urlencode (مسافة +، و* و~ تُرمّز). نرفض الأسماء المكررة/غير المدعومة.
 // Weekly collection rate shown in the app (100% day 1 down to 40% day 7,
@@ -1117,7 +1245,8 @@ async function verifyAdmobSsv(req){
 // ad stays 1 coin. Whole coins, minimum 1.
 const WEEKLY_RATES=[100,90,80,70,60,50,40];
 function weeklyRatePercent(acc){
-  const created=acc&&acc.createdAt?new Date(acc.createdAt):new Date();
+  let created=acc&&acc.createdAt?new Date(acc.createdAt):new Date();
+  if(!Number.isFinite(created.getTime()))created=new Date();
   const dayMs=24*60*60*1000;
   const ageDays=Math.max(0,Math.floor((Date.parse(cairoDay()+'T12:00:00Z')-Date.parse(cairoDay(created)+'T12:00:00Z'))/dayMs));
   return WEEKLY_RATES[ageDays%7];
@@ -1295,12 +1424,13 @@ const server=http.createServer(async(req,res)=>{
       const baseOfferwall=validHttpsUrl(AYET_OFFERWALL_URL);
       if(baseOfferwall&&AYET_CALLBACK_ENABLED){
         const sep=baseOfferwall.includes('?')?'&':'?';
-        offerwallUrl=baseOfferwall+sep+'external_identifier='+encodeURIComponent(acc.activityId)+
-          '&custom_1='+encodeURIComponent(acc.deviceId);
+        // لا نضع deviceId في الرابط أبدًا: هو مفتاح الحساب، والرابط يمر على
+        // متصفح العميل وسيرفرات شركة المهام وسجلاتها. activityId وحده يكفي.
+        offerwallUrl=baseOfferwall+sep+'external_identifier='+encodeURIComponent(acc.activityId);
       }
       return send(req,res,200,{
         admob:{enabled:ADMOB_SSV_ENABLED,appId:ADMOB_APP_ID,rewardedAdUnitId:ADMOB_REWARDED_AD_UNIT_ID,
-          userId:acc.activityId,customData:acc.activityId+':'+acc.deviceId},
+          userId:acc.activityId,customData:acc.activityId},
         ayet:{enabled:!!offerwallUrl,offerwallUrl},
         offerwallUrl});
     }
@@ -1533,10 +1663,10 @@ const server=http.createServer(async(req,res)=>{
       const userId=String(params.user_id||'').trim();
       const customData=String(params.custom_data||'').trim();
       const sep=customData.indexOf(':');
-      const customActivityId=sep>0?customData.slice(0,sep):'';
+      const customActivityId=sep>0?customData.slice(0,sep):customData;
       const customDeviceId=sep>0?customData.slice(sep+1):'';
       const acc=accountByActivityId(userId);
-      if(!acc||customActivityId!==userId||!customDeviceId||customDeviceId!==acc.deviceId){
+      if(!acc||customActivityId!==userId||(customDeviceId&&customDeviceId!==acc.deviceId)){
         record('rejected_account_device',{userId});
         return send(req,res,200,{ok:true,credited:false,reason:'account_device_mismatch'});
       }

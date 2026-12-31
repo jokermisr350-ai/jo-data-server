@@ -12,7 +12,9 @@
 //   DATA_FILE أو DB_FILE: مسار data.json الصريح. أو DATA_DIR: مجلد البيانات (يفضل volume دائم في Railway).
 //     الافتراضي: data.json جنب هذا الملف. النسخة الاحتياطية دائمًا <data>.bak جنبه.
 //   CATALOG_SEED_FILE: مسار catalog.seed.json (الافتراضي جنب هذا الملف).
-//   APP_DOWNLOAD_URL: رابط تحميل التطبيق الذي يظهر كزر في صفحة /ref (https مفضل).
+//   APP_DOWNLOAD_URL: رابط تحميل التطبيق الاحتياطي لصفحة /ref لو إعداد تحديث التطبيق في اللوحة فاضي (https فقط).
+//   إعداد تحديث التطبيق (أحدث إصدار + رابط التنزيل) يُحفظ في البيانات ويُدار من لوحة المالك،
+//   ويُعلن للعملاء عبر GET /api/app-version. من غير رابط https حقيقي لا يظهر تنبيه تحديث.
 //   CORS_ALLOWED_ORIGINS: أصول إضافية مسموحة مفصولة بفواصل (غير file/null وlocalhost ونفس الأصل).
 //   ADMOB_*, AYET_* كما في أقسامها أسفل. بدون مفاتيح شركات تظل callbacks مقفولة.
 //   CATALOG_MIN_TOTAL_BUNDLES / CATALOG_MIN_PER_CARRIER: حد أدنى لنشر كتالوج (افتراضي 20 / 3) ضد اللصق الناقص.
@@ -229,7 +231,8 @@ function emptyCatalog(){
 function freshDb(catalog){
   return {catalog:catalog||emptyCatalog(),accounts:Object.create(null),orders:[],redemptions:[],
     presence:{},activityTransactions:Object.create(null),idempotency:Object.create(null),
-    welcomeGiftDevices:Object.create(null),catalogBackup:null};
+    welcomeGiftDevices:Object.create(null),catalogBackup:null,
+    appUpdate:{latestVersionCode:0,latestVersionName:'',downloadUrl:''}};
 }
 function tryLoadJsonFile(file){
   try{
@@ -290,6 +293,7 @@ db.activityTransactions=nullProtoMap(db.activityTransactions);
 db.idempotency=nullProtoMap(db.idempotency);
 db.welcomeGiftDevices=nullProtoMap(db.welcomeGiftDevices);
 if(!isPlainObject(db.catalogBackup)||!isPlainObject(db.catalogBackup.catalog))db.catalogBackup=null;
+db.appUpdate=normalizeAppUpdate(db.appUpdate);
 // لو المحفوظ ناقص أو نسخة seed أعلى، نستخدم seed الكامل
 if(catalogBasicError(db.catalog)){
   if(seedCatalog){db.catalog=seedCatalog;console.log('Catalog restored from seed, version '+seedCatalog.version);}
@@ -307,6 +311,26 @@ if(catalogBasicError(db.catalog)){
     if(!Number.isFinite(at)||at<cutoff)delete db.idempotency[k];
   }
 })();
+// إعداد تحديث التطبيق: المالك يضبطه من اللوحة. الرابط https فقط، ومن غيره لا تنبيه للعميل.
+function validHttpsUrl(value){
+  const url=String(value||'').trim();
+  if(!url||url.length>500||/[\s"'<>]/.test(url))return '';
+  try{const u=new URL(url);return u.protocol==='https:'&&u.hostname?url:'';}catch(e){return '';}
+}
+function normalizeAppUpdate(v){
+  const o=isPlainObject(v)?v:{};
+  const code=Math.floor(Number(o.latestVersionCode)||0);
+  const name=String(o.latestVersionName||'').trim().slice(0,20);
+  return {latestVersionCode:code>0&&code<=1000000?code:0,
+    latestVersionName:/^[0-9]+(\.[0-9]+){0,3}$/.test(name)?name:'',
+    downloadUrl:validHttpsUrl(o.downloadUrl)};
+}
+function publicAppUpdate(){
+  const u=normalizeAppUpdate(db.appUpdate);
+  // رابط البيئة احتياطي لصفحة الإحالة فقط؛ تنبيه التحديث يحتاج إصدارًا أحدث مضبوطًا من اللوحة.
+  return {latestVersionCode:u.latestVersionCode,latestVersionName:u.latestVersionName,
+    downloadUrl:u.downloadUrl};
+}
 function cairoDay(d){return new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Cairo',year:'numeric',month:'2-digit',day:'2-digit'}).format(d||new Date());}
 function accountByRef(code){
   const wanted=String(code||'').trim().toUpperCase();
@@ -948,6 +972,34 @@ const server=http.createServer(async(req,res)=>{
     if(mutating&&!storageReady())
       return send(req,res,503,{ok:false,error:'التخزين مش متاح دلوقتي، جرّب تاني بعد شوية',code:'storage_unavailable'});
     if(p==='/api/health')return send(req,res,200,{ok:true,app:'JO Data',online:onlineCount(),storage:storageStatus,catalogVersion:db.catalog.version||0,admobAppId:ADMOB_APP_ID,admobRewardedAdUnitId:ADMOB_REWARDED_AD_UNIT_ID,admobSsvEnabled:ADMOB_SSV_ENABLED,ayetCallbackEnabled:AYET_CALLBACK_ENABLED,dailyGiftConfigured:true,dailyGiftStreakRewards:DAILY_GIFT_STREAK_REWARDS,wheelMaxSpinsPerDay:WHEEL_MAX_SPINS_PER_DAY,wheelActivityPerSpin:WHEEL_ACTIVITY_PER_SPIN,wheelPrizeCoins:WHEEL_PRIZE_COINS});
+    // إصدار التطبيق: التطبيق يقارن رقمه بأحدث رقم معلن، ويعرض تنبيهًا اختياريًا
+    // بس لو في نسخة أحدث ورابط تنزيل https حقيقي مضبوط من لوحة المالك.
+    if(p==='/api/app-version'&&req.method==='GET'){
+      if(rateLimited(req,'app-version',600,60*1000))return send(req,res,429,{error:'too many requests'});
+      return send(req,res,200,publicAppUpdate());
+    }
+    if(p==='/api/owner/app-update'&&req.method==='GET'){
+      if(!(await requireOwner(req,res)))return;
+      return send(req,res,200,{appUpdate:publicAppUpdate()});
+    }
+    if(p==='/api/owner/app-update'&&req.method==='PUT'){
+      if(!(await requireOwner(req,res)))return;
+      const b=await body(req);
+      const code=Math.floor(Number(b.latestVersionCode)||0);
+      const name=String(b.latestVersionName||'').trim();
+      const url=String(b.downloadUrl||'').trim();
+      if(code<0||code>1000000||String(b.latestVersionCode).trim()===''||!/^\d+$/.test(String(b.latestVersionCode).trim()))
+        return send(req,res,400,{error:'رقم الإصدار لازم يكون رقمًا صحيحًا (مثال: 47).'});
+      if(name&&!/^[0-9]+(\.[0-9]+){0,3}$/.test(name))
+        return send(req,res,400,{error:'اسم الإصدار لازم يكون أرقامًا ونقطًا (مثال: 5.6).'});
+      if(url&&!validHttpsUrl(url))
+        return send(req,res,400,{error:'رابط التنزيل لازم يبدأ بـ https:// ويكون رابطًا صحيحًا، أو سيبه فاضيًا لإيقاف التنبيه.'});
+      if(code>0&&!name)
+        return send(req,res,400,{error:'اكتب اسم الإصدار الظاهر للعميل (مثال: 5.6).'});
+      db.appUpdate={latestVersionCode:code,latestVersionName:name,downloadUrl:validHttpsUrl(url)};
+      save();
+      return send(req,res,200,{ok:true,appUpdate:publicAppUpdate()});
+    }
     // الكتالوج: باقات + عروض + أكواد — قابل للتحديث من لوحة المالك مع نسخة احتياطية وإمكانية رجوع
     if(p==='/api/catalog'&&req.method==='GET'){
       const since=Number(u.searchParams.get('since'))||0;
@@ -1689,12 +1741,12 @@ const server=http.createServer(async(req,res)=>{
       if(!(await requireOwner(req,res)))return;
       return send(req,res,200,{redemptions:db.redemptions});
     }
-    // صفحة رابط الإحالة العام: زر تحميل التطبيق يظهر لو APP_DOWNLOAD_URL مضبوط في البيئة.
+    // صفحة رابط الإحالة العام: زر التحميل من إعداد تحديث التطبيق في اللوحة، أو APP_DOWNLOAD_URL احتياطيًا.
     const refMatch=p.match(/^\/ref\/([A-Za-z0-9-]+)$/);
     if(refMatch&&req.method==='GET'){
       const code=refMatch[1].toUpperCase();
-      const downloadUrl=process.env.APP_DOWNLOAD_URL||'';
-      const validDownload=/^https?:\/\/[^\s"'<>]+$/i.test(downloadUrl);
+      const downloadUrl=publicAppUpdate().downloadUrl||validHttpsUrl(process.env.APP_DOWNLOAD_URL||'');
+      const validDownload=!!downloadUrl;
       const downloadButton=validDownload?'<a class="btn" href="'+escapeHtml(downloadUrl)+'">تحميل تطبيق JO Data</a>':'<p class="note">رابط تحميل التطبيق هيظهر هنا قريبًا.</p>';
       const html='<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>JO Data 👑</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(circle at top,#7a0d16,#2b0207 70%);color:#fff;font-family:Arial,sans-serif;padding:20px;box-sizing:border-box}.card{width:min(430px,100%);text-align:center;background:rgba(255,255,255,.08);border:1px solid rgba(255,215,120,.55);border-radius:28px;padding:34px 24px;box-shadow:0 24px 70px rgba(0,0,0,.45)}h1{margin:0 0 8px;color:#ffd778;font-size:42px}p{line-height:1.8;color:#fff4d6}.code{direction:ltr;font-size:28px;font-weight:800;letter-spacing:2px;background:#fff;color:#6d0711;border-radius:16px;padding:14px;margin:20px 0}.btn{display:block;background:linear-gradient(135deg,#ffd778,#c9922e);color:#3a050b;text-decoration:none;font-weight:800;border-radius:16px;padding:16px;margin-top:18px}.note{font-size:14px;opacity:.9}</style></head><body><main class="card"><h1>JO Data 👑</h1><p>أهلًا بيك في JO Data لطلب باقات الإنترنت وكسب الكوينز.</p><p>كود دعوة صاحب الرابط:</p><div class="code">'+escapeHtml(code)+'</div>'+downloadButton+'<p class="note">بعد تثبيت التطبيق وفتحه، استخدم كود الدعوة ده عند التسجيل. مكافأة الدعوة بتظهر معلقة، وبتتفتح بعد إثبات رقمك وإتمام نشاط حقيقي مؤكد أو أول طلب مدفوع مؤكد.</p></main><script>try{localStorage.setItem("joDataReferralCode","'+escapeHtml(code)+'")}catch(e){}</script></body></html>';
       res.writeHead(200,Object.assign({'Content-Type':'text/html; charset=utf-8',

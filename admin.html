@@ -116,6 +116,7 @@ label{font-weight:700}
       <button type="button" role="tab" data-tab="coinBuy" aria-selected="false">شراء الكوينز</button>
       <button type="button" role="tab" data-tab="accounts" aria-selected="false">الحسابات وإثبات الرقم<span class="badge hidden" id="badgeAccounts"></span></button>
       <button type="button" role="tab" data-tab="catalog" aria-selected="false">الكتالوج</button>
+      <button type="button" role="tab" data-tab="appUpdate" aria-selected="false">تحديث التطبيق</button>
     </nav>
 
     <!-- الطلبات -->
@@ -191,6 +192,30 @@ label{font-weight:700}
       </div>
       <div id="accountsList"></div>
       <details><summary>عرض JSON الخام للتشخيص فقط</summary><pre id="accountsRaw">—</pre></details>
+    </section>
+
+    <!-- تحديث التطبيق -->
+    <section id="tab-appUpdate" class="card hidden" aria-labelledby="appUpdateTitle">
+      <h2 id="appUpdateTitle">تنبيه تحديث التطبيق 👑</h2>
+      <p class="muted">لما تنزّل نسخة جديدة: اكتب رقمها واسمها وحط رابط تنزيلها الحقيقي، والعملاء اللي عندهم نسخة أقدم هيشوفوا تنبيه «في نسخة جديدة» مع زرار «حدّث دلوقتي» وزرار «بعدين». التحديث اختياري ومش بيقفل التطبيق على حد.</p>
+      <p class="muted small">لو سيبت رابط التنزيل فاضي، مش هيظهر أي تنبيه. الرابط لازم يبدأ بـ https://</p>
+      <div class="row">
+        <label for="updCode">رقم الإصدار (مثال: 47)</label>
+        <input id="updCode" inputmode="numeric" autocomplete="off" placeholder="47">
+      </div>
+      <div class="row">
+        <label for="updName">اسم الإصدار الظاهر (مثال: 5.6)</label>
+        <input id="updName" autocomplete="off" placeholder="5.6">
+      </div>
+      <div class="row">
+        <label for="updUrl">رابط تنزيل النسخة الجديدة</label>
+        <input id="updUrl" inputmode="url" autocomplete="off" placeholder="https://…" dir="ltr">
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button id="updReloadBtn" type="button" class="ghost">تحميل الإعداد الحالي</button>
+        <button id="updSaveBtn" type="button" class="ok">حفظ إعداد التحديث</button>
+      </div>
+      <p id="updMsg" role="status" class="muted small">لسه ما اتحمّلش إعداد التحديث الحالي.</p>
     </section>
 
     <!-- الكتالوج -->
@@ -645,6 +670,42 @@ function publishCatalog(){
   });
 }
 
+/* ===== تحديث التطبيق ===== */
+function renderAppUpdate(u){
+  u=u||{};
+  $('updCode').value=u.latestVersionCode||0;
+  $('updName').value=u.latestVersionName||'';
+  $('updUrl').value=u.downloadUrl||'';
+  $('updMsg').textContent=(u.latestVersionCode>0&&u.downloadUrl)
+    ?('التنبيه شغال: العملاء على نسخة أقدم من '+(u.latestVersionName||u.latestVersionCode)+' هيشوفوا تنبيه التحديث.')
+    :'التنبيه واقف دلوقتي: محتاج رقم إصدار ورابط تنزيل https عشان يظهر للعملاء.';
+}
+function loadAppUpdate(){
+  return api('/api/owner/app-update').then(function(res){
+    if(res.ok)renderAppUpdate(res.data.appUpdate);
+    else $('updMsg').textContent='مش قادرين نحمّل إعداد التحديث: '+String(res.data.error||errText(res,'إعداد التحديث'));
+  });
+}
+function saveAppUpdate(){
+  var code=$('updCode').value.trim(),name=$('updName').value.trim(),url=$('updUrl').value.trim();
+  if(!/^\d+$/.test(code)){toast('اكتب رقم الإصدار أرقام بس (مثال: 47).','err');return;}
+  if(name&&!/^[0-9]+(\.[0-9]+){0,3}$/.test(name)){toast('اسم الإصدار أرقام ونقط بس (مثال: 5.6).','err');return;}
+  if(url&&!/^https:\/\/[^\s"'<>]+$/i.test(url)){toast('رابط التنزيل لازم يبدأ بـ https:// أو سيبه فاضي لإيقاف التنبيه.','err');return;}
+  var lines=['رقم الإصدار: '+code,'اسم الإصدار: '+(name||'—'),
+    url?('رابط التنزيل: '+url):'رابط التنزيل فاضي: مش هيظهر تنبيه تحديث لأي عميل.',
+    'العملاء على نسخة أقدم هيشوفوا تنبيهًا اختياريًا، والتطبيق مش هيتقفل على حد.'];
+  return confirmAction('تأكيد حفظ إعداد تحديث التطبيق',lines,'أيوه، احفظ').then(function(yes){
+    if(!yes)return;
+    return runAction(function(){
+      return api('/api/owner/app-update',{method:'PUT',body:{latestVersionCode:Number(code),latestVersionName:name,downloadUrl:url}})
+      .then(function(res){
+        if(res.ok){renderAppUpdate(res.data.appUpdate);toast('اتحفظ إعداد تحديث التطبيق ✓','ok');}
+        else toast('السيرفر رفض الحفظ: '+String(res.data.error||errText(res,'إعداد التحديث')),'err');
+      });
+    });
+  });
+}
+
 /* ===== الدخول والخروج والتبويبات ===== */
 function login(){
   var tok=$('tok').value.trim();
@@ -658,6 +719,7 @@ function login(){
       $('panel').classList.remove('hidden');
       toast('أهلًا بيك يا مالك JO Data 👑 اتحمّلت البيانات.','ok');
       if(!state.catalogDirty)loadCatalog();
+      loadAppUpdate();
     });
   });
 }
@@ -681,6 +743,8 @@ $('catReloadBtn').addEventListener('click',function(){
 $('catCheckBtn').addEventListener('click',function(){checkCatalog(true);});
 $('catPublishBtn').addEventListener('click',publishCatalog);
 $('cat').addEventListener('input',function(){state.catalogDirty=true;});
+$('updReloadBtn').addEventListener('click',function(){runAction(loadAppUpdate);});
+$('updSaveBtn').addEventListener('click',saveAppUpdate);
 function bindStatusFilters(containerId,stateKey,render){
   var box=$(containerId);
   box.querySelectorAll('button[data-filter]').forEach(function(btn){
@@ -704,7 +768,7 @@ document.querySelectorAll('nav.tabs button[data-tab]').forEach(function(btn){
     document.querySelectorAll('nav.tabs button[data-tab]').forEach(function(b){
       b.setAttribute('aria-selected',b===btn?'true':'false');
     });
-    ['orders','reds','coinBuy','accounts','catalog'].forEach(function(name){
+    ['orders','reds','coinBuy','accounts','catalog','appUpdate'].forEach(function(name){
       $('tab-'+name).classList.toggle('hidden',name!==btn.dataset.tab);
     });
   });

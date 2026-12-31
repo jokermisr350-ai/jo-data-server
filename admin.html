@@ -168,6 +168,9 @@ label{font-weight:700}
     <section id="tab-accounts" class="card hidden" aria-labelledby="accountsTitle">
       <h2 id="accountsTitle">حسابات الكوينز وإثبات الرقم</h2>
       <p class="muted small">إثبات الرقم وحده لا يفتح كوينز الإحالة؛ تظل معلقة حتى 15 نشاطًا مؤكدًا أو أول طلب مدفوع مؤكد.</p>
+      <h3>طلبات إثبات واتساب المجانية</h3>
+      <p class="muted small">العميل بيبعت رسالة جاهزة من واتسابه إلى رقم الدعم 01122164070. قبل الموافقة اتأكد من واتساب الأعمال إن رقم المرسل هو رقم الحساب نفسه وإن الكود في الرسالة مطابق للكود الظاهر هنا. لو الرقم أو الكود مختلف، ما توافقش.</p>
+      <div id="freeVerificationList"></div>
       <h3>إثبات رقم يدويًا</h3>
       <div class="row">
         <input id="verifyPhone" inputmode="tel" autocomplete="off" placeholder="رقم العميل: 01xxxxxxxxx">
@@ -201,11 +204,11 @@ label{font-weight:700}
       <p class="muted small">رابط التنزيل الرسمي باسم التطبيق: <span dir="ltr">https://jo-data-server-production.up.railway.app/download/jo-data.apk</span> — الخانات اللي تحت للعرض فقط وبتعكس أحدث إصدار مستضاف على السيرفر تلقائيًا.</p>
       <div class="row">
         <label for="updCode">رقم الإصدار (مثال: 47)</label>
-        <input id="updCode" inputmode="numeric" autocomplete="off" placeholder="49" readonly aria-readonly="true">
+        <input id="updCode" inputmode="numeric" autocomplete="off" placeholder="56" readonly aria-readonly="true">
       </div>
       <div class="row">
         <label for="updName">اسم الإصدار الظاهر (مثال: 5.6)</label>
-        <input id="updName" autocomplete="off" placeholder="5.8" readonly aria-readonly="true">
+        <input id="updName" autocomplete="off" placeholder="6.5" readonly aria-readonly="true">
       </div>
       <div class="row">
         <label for="updUrl">رابط تنزيل النسخة الجديدة</label>
@@ -373,15 +376,16 @@ function loadAll(silent){
     return true;
   });
 }
-function renderAll(){renderSummary();renderOrders();renderReds();renderAccounts();}
+function renderAll(){renderSummary();renderOrders();renderReds();renderFreeVerifications();renderAccounts();}
 function setBadge(id,n){var b=$(id);b.textContent=n;b.classList.toggle('hidden',!n);}
 function renderSummary(){
   var po=state.orders.filter(function(o){return o.status==='pending';}).length;
   var pr=state.redemptions.filter(function(r){return r.status==='pending';}).length;
   var ua=state.accounts.filter(function(a){return !a.phoneVerified;}).length;
-  setBadge('badgeOrders',po);setBadge('badgeReds',pr);setBadge('badgeAccounts',ua);
+  var fv=state.accounts.filter(function(a){return a.freeVerification;}).length;
+  setBadge('badgeOrders',po);setBadge('badgeReds',pr);setBadge('badgeAccounts',fv);
   var s=$('summary');s.replaceChildren();
-  [[po,'طلب معلق'],[pr,'استبدال معلق'],[ua,'حساب منتظر إثبات'],[state.accounts.length,'حساب مسجل']]
+  [[po,'طلب معلق'],[pr,'استبدال معلق'],[fv,'طلب إثبات واتساب'],[ua,'حساب منتظر إثبات'],[state.accounts.length,'حساب مسجل']]
   .forEach(function(pair){
     var box=el('div','box');box.appendChild(el('div','num',pair[0]));box.appendChild(el('div','muted small',pair[1]));s.appendChild(box);
   });
@@ -403,7 +407,7 @@ function matchesSearch(q,item){
 /* ===== الطلبات ===== */
 function orderSummaryLines(o,verb){
   var lines=['الإجراء: '+verb,
-    'رقم العميل: '+(o.phone||'—'),
+    'رقم اللي هيتشحن: '+(o.phone||'—'),
     'الباقة: '+(o.bundle||'—')+' ('+(CARRIERS[String(o.carrierKey||o.carrier||'').toLowerCase()]||o.carrierName||o.carrier||'—')+')',
     'المبلغ: '+money(o.price),
     'نوع الدفع: '+(o.payWith==='coins'?('كوينز ('+(o.coinsHeld||0)+' كوينز محجوزة)'):'نقدي/تحويل'),
@@ -412,7 +416,7 @@ function orderSummaryLines(o,verb){
   if(o.customerName)lines.push('اسم العميل: '+o.customerName);
   if(o.paymentMethod)lines.push('طريقة الدفع: '+o.paymentMethod);
   if(o.note)lines.push('ملاحظة العميل: '+o.note);
-  if(o.gift)lines.push('دي هدية'+(o.giftName?' لـ'+o.giftName:'')+(o.giftMessage?' — رسالة الهدية: '+o.giftMessage:''));
+  if(o.gift)lines.push('دي هدية'+(o.giftName?' لـ'+o.giftName:'')+(o.payerPhone?' — من حساب '+o.payerPhone:'')+(o.giftMessage?' — رسالة الهدية: '+o.giftMessage:''));
   if(o.type==='coin-topup')lines.push('ده طلب شحن كوينز: التأكيد بيضيف '+(o.packCoins||0)+' كوينز لحساب العميل، وإلغاء المؤكد بيخصمها. ما تأكدش غير بعد وصول التحويل فعلًا.');
   if(o.payWith==='coins')lines.push('ملحوظة: إلغاء/رفض طلب الكوينز بيرجّع الكوينز المحجوزة للعميل مرة واحدة.');
   return lines;
@@ -455,7 +459,8 @@ function renderOrders(){
     if(o.customerName)field(g,'اسم العميل',o.customerName);
     if(o.paymentMethod)field(g,'طريقة الدفع',o.paymentMethod);
     if(o.note)field(g,'ملاحظة العميل',o.note);
-    if(o.gift)field(g,'هدية','لـ'+(o.giftName||'—')+(o.giftMessage?' — '+o.giftMessage:''));
+    if(o.gift)field(g,'هدية','لـ'+(o.giftName||'—')+(o.payerPhone?' — من حساب '+o.payerPhone:'')+(o.giftMessage?' — '+o.giftMessage:''));
+    if(o.payerPhone&&o.payerPhone!==o.phone)field(g,'حساب الدافع',o.payerPhone);
     field(g,'وقت الطلب',fmtTime(o.createdAt));
     field(g,'كود التتبع',o.id,'code');
     card.appendChild(g);
@@ -533,6 +538,64 @@ function renderReds(){
 }
 
 /* ===== الحسابات: إثبات رقم + إعادة ربط جهاز ===== */
+function approveFreeVerification(a){
+  if(!a||!a.freeVerification)return;
+  return confirmAction('موافقة إثبات واتساب المجاني',
+    ['رقم الحساب: '+a.phone,'كود الطلب: '+a.freeVerification.code,
+     'وافق بس لو رسالة واتساب الأعمال جت من نفس الرقم ده والكود فيها مطابق.'],
+    'أيوه، الرسالة من نفس الرقم والكود مطابق',false).then(function(yes){
+    if(!yes)return;
+    return runAction(function(){
+      return api('/api/phone-verification/free-requests/'+encodeURIComponent(a.phone)+'/approve',
+        {method:'POST',body:{senderMatchesAccount:true,codeMatchesRequest:true}})
+      .then(function(res){
+        if(res.ok){toast('تم إثبات رقم '+a.phone+' ✓ كوينز الإحالة تظل معلقة حتى شرط الفتح.','ok');return loadAll(true);}
+        toast(errText(res,'طلب الإثبات'),'err');
+      });
+    });
+  });
+}
+function rejectFreeVerification(a){
+  if(!a||!a.freeVerification)return;
+  return confirmAction('رفض طلب إثبات واتساب',
+    ['رقم الحساب: '+a.phone,'كود الطلب: '+a.freeVerification.code,'العميل يقدر يطلب كود جديد من التطبيق.'],
+    'أيوه، ارفض الطلب',true).then(function(yes){
+    if(!yes)return;
+    return runAction(function(){
+      return api('/api/phone-verification/free-requests/'+encodeURIComponent(a.phone)+'/reject',{method:'POST',body:{}})
+      .then(function(res){
+        if(res.ok){toast('اترفض طلب إثبات '+a.phone+'.','ok');return loadAll(true);}
+        toast(errText(res,'طلب الإثبات'),'err');
+      });
+    });
+  });
+}
+function renderFreeVerifications(){
+  var box=$('freeVerificationList');if(!box)return;
+  box.replaceChildren();
+  var list=state.accounts.filter(function(a){return a.freeVerification&&!a.phoneVerified;});
+  if(!list.length){box.appendChild(el('div','empty','لا توجد طلبات إثبات واتساب مجانية مستنية موافقتك.'));return;}
+  list.forEach(function(a){
+    var card=el('article','item');
+    var head=el('div','head');
+    var left=el('span');left.appendChild(el('span','phone',a.phone||'—'));
+    if(a.name)left.appendChild(document.createTextNode(' — '+a.name));
+    head.appendChild(left);
+    head.appendChild(el('span','status pending','مستني مطابقة واتساب ⏳'));
+    card.appendChild(head);
+    var g=el('div','grid');
+    field(g,'كود الإثبات',a.freeVerification.code);
+    field(g,'رقم المرسل المطلوب',a.phone);
+    field(g,'وقت الطلب',fmtTime(a.freeVerification.createdAt));
+    field(g,'ينتهي',fmtTime(a.freeVerification.expiresAt));
+    card.appendChild(g);
+    var acts=el('div','actions');
+    acts.appendChild(actionBtn('✅ الرسالة من نفس الرقم والكود مطابق','ok',function(){approveFreeVerification(a);}));
+    acts.appendChild(actionBtn('❌ رفض الطلب','danger',function(){rejectFreeVerification(a);}));
+    card.appendChild(acts);
+    box.appendChild(card);
+  });
+}
 function verifyPhone(raw){
   var phone=normalizePhone(raw);
   if(!String(raw||'').trim()){toast('اكتب رقم العميل أولًا.','err');return;}
@@ -602,8 +665,11 @@ function renderAccounts(){
     field(g,'نشاط مؤكد',a.confirmedActivity||0);
     field(g,'إحالات',a.referrals||0);
     field(g,'تاريخ التسجيل',fmtTime(a.createdAt));
+    if(a.freeVerification)field(g,'كود إثبات واتساب',a.freeVerification.code);
     card.appendChild(g);
     var acts=el('div','actions');
+    if(a.freeVerification&&!a.phoneVerified)
+      acts.appendChild(actionBtn('✅ موافقة إثبات واتساب','ok',function(){approveFreeVerification(a);}));
     if(!a.phoneVerified)
       acts.appendChild(actionBtn('✅ إثبات الرقم','ok',function(){verifyPhone(a.phone);}));
     acts.appendChild(actionBtn('📱 إعادة ربط جهاز','info',function(){
@@ -755,7 +821,7 @@ function login(){
 function logout(){
   state.token='';state.orders=[];state.redemptions=[];state.accounts=[];state.catalogDirty=false;
   $('tok').value='';$('ordersRaw').textContent='—';$('redsRaw').textContent='—';$('accountsRaw').textContent='—';
-  $('ordersList').replaceChildren();$('redsList').replaceChildren();$('accountsList').replaceChildren();
+  $('ordersList').replaceChildren();$('redsList').replaceChildren();$('accountsList').replaceChildren();$('freeVerificationList').replaceChildren();
   $('summary').replaceChildren();$('cat').value='';$('updCode').value='';$('updName').value='';$('updUrl').value='';
   ['orderSearch','redSearch','accSearch','verifyPhone','rebindPhone','rebindDevice'].forEach(function(id){$(id).value='';});
   $('catalogMeta').textContent='لسه ما اتحمّلش الكتالوج الحالي.';

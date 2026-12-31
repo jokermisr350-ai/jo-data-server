@@ -24,6 +24,15 @@
 //   CATALOG_MIN_TOTAL_BUNDLES / CATALOG_MIN_PER_CARRIER: حد أدنى لنشر كتالوج (افتراضي 20 / 3) ضد اللصق الناقص.
 //   OWNER_LOCK_BASE_MS: مدة أول قفل لتوكن المالك (افتراضي 60000، وتتصاعد ×5 حتى ساعة). للاختبار أساسًا.
 //   PRESENCE_TTL_MS: عمر حضور «المتصلون الآن» (افتراضي 70000). للاختبار أساسًا.
+//   WHATSAPP_OTP_ENABLED=true + WHATSAPP_ACCESS_TOKEN + WHATSAPP_PHONE_NUMBER_ID
+//     + WHATSAPP_OTP_TEMPLATE_NAME + WHATSAPP_OTP_PEPPER (طويل وعشوائي):
+//     إثبات رقم العميل تلقائيًا بكود قالب Authentication رسمي على واتساب.
+//     WHATSAPP_OTP_TEMPLATE_LANGUAGE (افتراضي ar)، WHATSAPP_GRAPH_API_VERSION،
+//     WHATSAPP_OTP_DAILY_CAP (سقف إرسال يومي لكل العملاء ضد التكلفة/الإغراق).
+//     من غير الضبط الكامل تظل الخدمة مقفولة ولا يُرسل أي كود ولا يظهر للعميل وعد كاذب.
+//   إثبات مجاني بديل: العميل نفسه يبعت رسالة واتساب جاهزة فيها كود قصير
+//     إلى رقم الدعم الثابت 01122164070، والمالك يوافق من اللوحة بعد مطابقة
+//     رقم المرسل والكود. لا تكلفة إرسال على محمد ولا أتمتة واتساب غير رسمية.
 //
 // قرارات موثقة:
 //   CORS: التطبيق WebView من file:// يرسل Origin: null، ولوحة المالك نفس الأصل فلا تحتاج CORS أصلًا.
@@ -66,6 +75,42 @@ const AYET_PLACEMENT_IDENTIFIER=process.env.AYET_PLACEMENT_IDENTIFIER||'';
 const AYET_ADSLOT_ID=process.env.AYET_ADSLOT_ID||'';
 // رابط Offerwall الرسمي من لوحة ayeT (https فقط)؛ بدونه لا يظهر رابط مهام للعميل.
 const AYET_OFFERWALL_URL=process.env.AYET_OFFERWALL_URL||'';
+// --- إثبات الرقم بكود واتساب رسمي (Meta WhatsApp Business Platform) ---
+// مقفول افتراضيًا تمامًا. التفعيل يحتاج رقم واتساب أعمال مخصص/مؤهل، قالب
+// Authentication معتمد بزر Copy code، وسيلة دفع عند Meta، والأسرار في البيئة فقط.
+// لا يُحفظ الكود نفسه أبدًا: HMAC فقط، ولا يُطبع في اللوج ولا يرجع في أي رد.
+const WHATSAPP_ACCESS_TOKEN=process.env.WHATSAPP_ACCESS_TOKEN||'';
+const WHATSAPP_PHONE_NUMBER_ID=String(process.env.WHATSAPP_PHONE_NUMBER_ID||'').trim();
+const WHATSAPP_OTP_TEMPLATE_NAME=String(process.env.WHATSAPP_OTP_TEMPLATE_NAME||'').trim();
+const WHATSAPP_OTP_TEMPLATE_LANGUAGE=String(process.env.WHATSAPP_OTP_TEMPLATE_LANGUAGE||'ar').trim()||'ar';
+const WHATSAPP_OTP_PEPPER=process.env.WHATSAPP_OTP_PEPPER||'';
+const WHATSAPP_GRAPH_API_VERSION=/^v\d+\.\d+$/.test(String(process.env.WHATSAPP_GRAPH_API_VERSION||'').trim())
+  ?String(process.env.WHATSAPP_GRAPH_API_VERSION).trim():'v21.0';
+// تجاوز عنوان Graph للاختبار المحلي فقط: https://graph.facebook.com أو http على localhost.
+const WHATSAPP_GRAPH_API_BASE_URL=String(process.env.WHATSAPP_GRAPH_API_BASE_URL||'https://graph.facebook.com').replace(/\/+$/,'');
+const WHATSAPP_OTP_TTL_MS=10*60*1000;
+const WHATSAPP_OTP_RESEND_MS=60*1000;
+const WHATSAPP_OTP_MAX_SENDS_PER_DAY=3;
+const WHATSAPP_OTP_MAX_ATTEMPTS=5;
+const WHATSAPP_OTP_DAILY_CAP=Math.max(1,Math.min(100000,parseInt(process.env.WHATSAPP_OTP_DAILY_CAP,10)||50));
+// إثبات مجاني برسالة يبدأها العميل من واتسابه. الرقم ثابت بقرار محمد،
+// ولا يأتي من الكتالوج أو إعدادات قابلة للتغيير.
+const FREE_WHATSAPP_SUPPORT_NUMBER='01122164070';
+const FREE_VERIFICATION_TTL_MS=30*60*1000;
+const FREE_VERIFICATION_RESEND_MS=60*1000;
+const FREE_VERIFICATION_MAX_REQUESTS_PER_DAY=5;
+function whatsappOtpConfigured(){
+  if(process.env.WHATSAPP_OTP_ENABLED!=='true')return false;
+  if(!WHATSAPP_ACCESS_TOKEN||!/^\d{5,30}$/.test(WHATSAPP_PHONE_NUMBER_ID))return false;
+  if(!/^[a-z0-9_]{1,128}$/.test(WHATSAPP_OTP_TEMPLATE_NAME))return false;
+  if(WHATSAPP_OTP_PEPPER.length<24)return false;
+  try{
+    const u=new URL(WHATSAPP_GRAPH_API_BASE_URL);
+    const local=u.protocol==='http:'&&(u.hostname==='localhost'||u.hostname==='127.0.0.1');
+    if(!local&&!(u.protocol==='https:'&&u.hostname==='graph.facebook.com'))return false;
+  }catch(e){return false;}
+  return true;
+}
 // --- مسار البيانات: يحترم متغيرات البيئة، والافتراضي جنب الملف كما كان ---
 const DB_FILE=process.env.DATA_FILE||process.env.DB_FILE||(process.env.DATA_DIR?path.join(process.env.DATA_DIR,'data.json'):path.join(__dirname,'data.json'));
 const DB_BAK_FILE=DB_FILE+'.bak';
@@ -74,8 +119,8 @@ const CATALOG_SEED_FILE=process.env.CATALOG_SEED_FILE||path.join(__dirname,'cata
 // آلية الإصدار الثابتة: مع كل نسخة جديدة استبدل jo-data.apk وحدّث الرقمين دول
 // في نفس الـCommit/الرفع؛ بعد نشر Railway تُعلن تلقائيًا من /api/app-version
 // برابط الدومين، وتعرضها لوحة المالك للقراءة فقط من غير حفظ يدوي.
-const HOSTED_APK_VERSION_CODE=53;
-const HOSTED_APK_VERSION_NAME='6.2';
+const HOSTED_APK_VERSION_CODE=56;
+const HOSTED_APK_VERSION_NAME='6.5';
 const HOSTED_APK_PATHS=[path.join(__dirname,'jo-data.apk'),path.join(__dirname,'public','jo-data.apk')];
 function hostedApkFile(){return HOSTED_APK_PATHS.find(f=>{try{return fs.statSync(f).isFile();}catch(e){return false;}})||'';}
 const CORS_ALLOWED_ORIGINS=String(process.env.CORS_ALLOWED_ORIGINS||'').split(',').map(s=>s.trim()).filter(Boolean);
@@ -182,6 +227,11 @@ function publicOrder(o){
   delete copy.deviceId;
   delete copy.registered;
   delete copy.accountPhone;
+  delete copy.payerPhone;
+  delete copy.customerName;
+  delete copy.note;
+  delete copy.giftMessage;
+  delete copy.referralCode;
   return copy;
 }
 function hasDangerousKey(value,depth){
@@ -377,7 +427,7 @@ function emptyCatalog(){
 function freshDb(catalog){
   return {catalog:catalog||emptyCatalog(),accounts:Object.create(null),orders:[],redemptions:[],
     presence:{},activityTransactions:Object.create(null),idempotency:Object.create(null),
-    welcomeGiftDevices:Object.create(null),catalogBackup:null,
+    welcomeGiftDevices:Object.create(null),phoneOtps:Object.create(null),phoneVerificationRequests:Object.create(null),catalogBackup:null,
     appUpdate:{latestVersionCode:0,latestVersionName:'',downloadUrl:''}};
 }
 function tryLoadJsonFile(file){
@@ -438,6 +488,8 @@ db.presence={};
 db.activityTransactions=nullProtoMap(db.activityTransactions);
 db.idempotency=nullProtoMap(db.idempotency);
 db.welcomeGiftDevices=nullProtoMap(db.welcomeGiftDevices);
+db.phoneOtps=nullProtoMap(db.phoneOtps);
+db.phoneVerificationRequests=nullProtoMap(db.phoneVerificationRequests);
 if(!isPlainObject(db.catalogBackup)||!isPlainObject(db.catalogBackup.catalog))db.catalogBackup=null;
 db.appUpdate=normalizeAppUpdate(db.appUpdate);
 // بيانات مشوهة الشكل (JSON سليم لكن قيم null/نصوص مكان كائنات) لا توقّع السيرفر:
@@ -474,10 +526,60 @@ db.appUpdate=normalizeAppUpdate(db.appUpdate);
   });
   db.orders=cleanList(db.orders,false);
   db.redemptions=cleanList(db.redemptions,true);
-  for(const field of ['activityTransactions','idempotency','welcomeGiftDevices']){
+  for(const field of ['activityTransactions','idempotency','welcomeGiftDevices','phoneOtps','phoneVerificationRequests']){
     const clean=Object.create(null);
     for(const [k,v] of Object.entries(db[field]))if(isPlainObject(v))clean[k]=v;
     db[field]=clean;
+  }
+  for(const o of db.orders){
+    const payer=normalizePhone(o.payerPhone)||normalizePhone(o.accountPhone)||'';
+    if(payer)o.payerPhone=payer;else delete o.payerPhone;
+    if(typeof o.giftName!=='string')o.giftName='';
+    if(typeof o.giftMessage!=='string')o.giftMessage='';
+    o.giftName=o.giftName.slice(0,80);o.giftMessage=o.giftMessage.slice(0,300);
+    o.gift=o.gift===true||(!!o.payerPhone&&o.payerPhone!==o.phone);
+    if(o.gift)o.referralCode='';
+  }
+  // أكواد إثبات محفوظة: هاش فقط وصلاحية قصيرة. أي شكل غريب/منتهي يتشال،
+  // وسجل الإرسال اليومي يفضل عشان حد التكلفة ما يتصفرش بإعادة التشغيل.
+  {
+    const now=Date.now(),today=cairoDay();
+    for(const [key,v] of Object.entries(db.phoneOtps)){
+      const phone=normalizePhone(key);
+      if(!phone||!isPlainObject(v)){delete db.phoneOtps[key];continue;}
+      const sends=Array.isArray(v.sends)?v.sends.filter(t=>Number.isFinite(Number(t))&&now-Number(t)<24*60*60*1000).slice(-10):[];
+      const validHash=typeof v.codeHash==='string'&&/^[a-f0-9]{64}$/.test(v.codeHash);
+      const expiresAt=Number(v.expiresAt)||0;
+      if(!validHash||expiresAt<=now||typeof v.deviceId!=='string'||!v.deviceId){
+        if(sends.length)db.phoneOtps[phone]={sends,sendDay:today};
+        else delete db.phoneOtps[key];
+        continue;
+      }
+      db.phoneOtps[phone]={codeHash:v.codeHash,deviceId:String(v.deviceId).slice(0,128),
+        expiresAt,attempts:Math.max(0,Math.min(WHATSAPP_OTP_MAX_ATTEMPTS,Math.floor(Number(v.attempts)||0))),
+        lastSentAt:Number(v.lastSentAt)||0,sends,sendDay:today};
+      if(key!==phone)delete db.phoneOtps[key];
+    }
+  }
+  // طلبات الإثبات المجاني: كود قصير العمر مربوط بالحساب والجهاز، وأي
+  // شكل غريب أو منتهي يتشال. سجل الطلبات اليومي يفضل ضد الإغراق.
+  {
+    const now=Date.now();
+    for(const [key,v] of Object.entries(db.phoneVerificationRequests)){
+      const phone=normalizePhone(key);
+      if(!phone||!isPlainObject(v)){delete db.phoneVerificationRequests[key];continue;}
+      const requests=Array.isArray(v.requests)?v.requests.filter(t=>Number.isFinite(Number(t))&&now-Number(t)<24*60*60*1000).slice(-10):[];
+      const validCode=typeof v.code==='string'&&/^\d{6}$/.test(v.code);
+      const expiresAt=Number(v.expiresAt)||0;
+      if(!validCode||expiresAt<=now||typeof v.deviceId!=='string'||!v.deviceId){
+        if(requests.length)db.phoneVerificationRequests[phone]={requests};
+        else delete db.phoneVerificationRequests[key];
+        continue;
+      }
+      db.phoneVerificationRequests[phone]={code:v.code,deviceId:String(v.deviceId).slice(0,128),
+        createdAt:Number(v.createdAt)||now,expiresAt,requests};
+      if(key!==phone)delete db.phoneVerificationRequests[key];
+    }
   }
   // إعدادات كتالوج محفوظة من قبل قفل الإعدادات: نشيل أي تحويل/خصم مخالف بدل ما يفضل شغال.
   if(isPlainObject(db.catalog)&&isPlainObject(db.catalog.settings)){
@@ -609,8 +711,9 @@ function normalizeAppUpdate(v){
     downloadUrl:validHttpsUrl(o.downloadUrl)};
 }
 function hostedAppUpdate(req){
-  const reqHost=String((req&&req.headers&&req.headers.host)||'').trim();
-  if(hostedApkFile()&&/^[A-Za-z0-9.-]+(:\d+)?$/.test(reqHost))
+  const reqHost=String((req&&req.headers&&req.headers.host)||'').trim().toLowerCase();
+  const officialHost=reqHost==='jo-data-server-production.up.railway.app'||/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(reqHost);
+  if(hostedApkFile()&&officialHost)
     return {latestVersionCode:HOSTED_APK_VERSION_CODE,latestVersionName:HOSTED_APK_VERSION_NAME,
       downloadUrl:'https://'+reqHost+'/download/jo-data.apk'};
   return null;
@@ -863,6 +966,37 @@ function buildReferralStatsMap(){
   }
   return map;
 }
+function activeFreeVerification(phone,now){
+  const at=now||Date.now();
+  const record=db.phoneVerificationRequests[phone];
+  if(!isPlainObject(record)||!/^\d{6}$/.test(String(record.code||''))||Number(record.expiresAt)<=at)return null;
+  return record;
+}
+function activeFreeVerificationForAccount(a,now){
+  const record=a?activeFreeVerification(a.phone,now):null;
+  return record&&record.deviceId===a.deviceId?record:null;
+}
+function pruneFreeVerifications(now){
+  const at=now||Date.now();
+  for(const [phone,record] of Object.entries(db.phoneVerificationRequests)){
+    if(!isPlainObject(record)){delete db.phoneVerificationRequests[phone];continue;}
+    record.requests=Array.isArray(record.requests)?record.requests.filter(t=>at-Number(t)<24*60*60*1000):[];
+    if(Number(record.expiresAt)<=at){
+      delete record.code;delete record.deviceId;delete record.createdAt;delete record.expiresAt;
+    }
+    if(!record.code&&!record.requests.length)delete db.phoneVerificationRequests[phone];
+  }
+}
+function freeVerificationMessage(phone,code){
+  return 'أهلاً JO Data 👑\nأنا صاحب الرقم '+phone+'\nكود إثبات رقمي: '+code+'\nمن فضلك أكّد رقمي في التطبيق.';
+}
+function freeVerificationPayload(phone,record){
+  const message=freeVerificationMessage(phone,record.code);
+  return {pending:true,code:record.code,supportNumber:FREE_WHATSAPP_SUPPORT_NUMBER,
+    message,whatsappUrl:'https://wa.me/20'+FREE_WHATSAPP_SUPPORT_NUMBER.slice(1)+'?text='+encodeURIComponent(message),
+    createdAt:new Date(record.createdAt).toISOString(),expiresAt:new Date(record.expiresAt).toISOString(),
+    expiresInSeconds:Math.max(0,Math.floor((record.expiresAt-Date.now())/1000))};
+}
 function publicAccount(a){
   const today=resetDailyCounters(a);
   const stats=referralStats(a);
@@ -870,7 +1004,8 @@ function publicAccount(a){
   // منقّاة في ensureAccountFields، وبلا أي معرّف جهاز أو سر في الرد.
   return {phone:a.phone,name:a.name||'',coins:a.coins,earnedCoins:a.earnedCoins,purchasedCoins:a.purchasedCoins,pendingCoins:a.pendingCoins,refCode:a.refCode,
     referrals:a.referrals,invitedCount:stats.invitedCount,pendingReferralCount:stats.pendingCount,
-    referralStats:stats,phoneVerified:isVerified(a),confirmedActivity:a.confirmedActivity,
+    referralStats:stats,phoneVerified:isVerified(a),whatsappOtpAvailable:whatsappOtpConfigured(),freeWhatsappVerificationAvailable:true,phoneVerificationPending:!!activeFreeVerificationForAccount(a),
+    confirmedActivity:a.confirmedActivity,
     activityId:a.activityId,dailyEarned:a.dailyEarned,dailyEarnedDate:a.dailyEarnedDate,
     activityToday:a.activityToday,wheelSpinsToday:a.wheelSpinsToday,
     dailyGiftStreak:a.dailyGiftStreak,dailyGiftClaimedToday:a.dailyGiftDate===today,
@@ -880,11 +1015,82 @@ function publicAccount(a){
 function adminAccount(a,statsMap){
   resetDailyCounters(a);
   const stats=referralStats(a,statsMap);
+  const freeRecord=activeFreeVerificationForAccount(a);
   return {phone:a.phone,name:a.name||'',coins:a.coins,earnedCoins:a.earnedCoins,purchasedCoins:a.purchasedCoins,pendingCoins:a.pendingCoins,
-    phoneVerified:isVerified(a),confirmedActivity:a.confirmedActivity,referrals:a.referrals,
+    phoneVerified:isVerified(a),
+    freeVerification:freeRecord?{code:freeRecord.code,createdAt:new Date(freeRecord.createdAt).toISOString(),
+      expiresAt:new Date(freeRecord.expiresAt).toISOString()}:null,
+    confirmedActivity:a.confirmedActivity,referrals:a.referrals,
     invitedCount:stats.invitedCount,pendingReferralCount:stats.pendingCount,
     welcomeGiftClaimed:!!a.welcomeGiftClaimedAt,createdAt:a.createdAt||''};
 }
+// ---------- إثبات الرقم بكود واتساب ----------
+function otpCodeHash(phone,deviceId,code){
+  return crypto.createHmac('sha256',WHATSAPP_OTP_PEPPER)
+    .update(phone+'|'+deviceId+'|'+code).digest('hex');
+}
+function otpSendsToday(record,now){
+  const sends=Array.isArray(record&&record.sends)?record.sends:[];
+  return sends.filter(t=>Number.isFinite(Number(t))&&now-Number(t)<24*60*60*1000);
+}
+function otpGlobalSendsToday(now){
+  let total=0;
+  for(const record of Object.values(db.phoneOtps))total+=otpSendsToday(record,now).length;
+  return total;
+}
+function prunePhoneOtps(now){
+  for(const [phone,record] of Object.entries(db.phoneOtps)){
+    if(!isPlainObject(record)){delete db.phoneOtps[phone];continue;}
+    record.sends=otpSendsToday(record,now);
+    if(record.expiresAt&&record.expiresAt<=now){
+      delete record.codeHash;delete record.deviceId;delete record.expiresAt;delete record.attempts;
+    }
+    if(!record.codeHash&&!record.sends.length)delete db.phoneOtps[phone];
+  }
+}
+// إرسال قالب Authentication الرسمي فقط. الكود يروح لواتساب العميل نفسه،
+// ولا يرجع في الرد ولا يتسجل في اللوج. زر القالب لازم يكون Copy code.
+function sendWhatsAppOtp(phone,code){
+  return new Promise((resolve)=>{
+    let url;
+    try{
+      url=new URL(WHATSAPP_GRAPH_API_BASE_URL+'/'+WHATSAPP_GRAPH_API_VERSION+'/'+
+        encodeURIComponent(WHATSAPP_PHONE_NUMBER_ID)+'/messages');
+    }catch(e){resolve(false);return;}
+    const payload=JSON.stringify({
+      messaging_product:'whatsapp',recipient_type:'individual',
+      to:'20'+phone.slice(1),type:'template',
+      template:{name:WHATSAPP_OTP_TEMPLATE_NAME,
+        language:{code:WHATSAPP_OTP_TEMPLATE_LANGUAGE},
+        components:[
+          {type:'body',parameters:[{type:'text',text:code}]},
+          {type:'button',sub_type:'copy_code',index:'0',
+            parameters:[{type:'coupon_code',coupon_code:code}]},
+        ]},
+    });
+    const lib=url.protocol==='https:'?https:http;
+    const request=lib.request(url,{method:'POST',timeout:10000,headers:{
+      'Authorization':'Bearer '+WHATSAPP_ACCESS_TOKEN,
+      'Content-Type':'application/json','Content-Length':Buffer.byteLength(payload),
+    }},(response)=>{
+      let raw='';
+      response.setEncoding('utf8');
+      response.on('data',chunk=>{if(raw.length<65536)raw+=chunk;});
+      response.on('end',()=>{
+        let ok=response.statusCode>=200&&response.statusCode<300;
+        if(ok){
+          try{const data=JSON.parse(raw||'{}');ok=Array.isArray(data.messages)&&data.messages.length>0;}
+          catch(e){ok=false;}
+        }
+        resolve(ok);
+      });
+    });
+    request.on('timeout',()=>{request.destroy();resolve(false);});
+    request.on('error',()=>resolve(false));
+    request.end(payload);
+  });
+}
+
 // ---------- حدود المحاولات ----------
 // آخر قيمة في X-Forwarded-For أضافها بروكسي Railway؛ الأولى يكتبها العميل ويمكن تزويرها.
 function clientIp(req){
@@ -981,14 +1187,24 @@ function recordConfirmedActivity(acc,count){
 function debitForReversal(acc,amount){
   ensureAccountFields(acc);
   const requested=Math.max(0,Math.floor(Number(amount)||0));
-  const fromBalance=Math.min(acc.coins,requested);
-  const fromEarned=Math.min(acc.earnedCoins||0,fromBalance);
-  acc.earnedCoins=(acc.earnedCoins||0)-fromEarned;
-  acc.purchasedCoins=Math.max(0,(acc.purchasedCoins||0)-(fromBalance-fromEarned));
+  // عكس كسب مهمة/إعلان يخصم من المكتسبة بس؛ المشتراة دفع العميل تمنها
+  // فلا تُمس أبدًا، والباقي يبقى دينًا يُسدد من كسب جاي.
+  const fromBalance=Math.min(acc.earnedCoins||0,requested);
+  acc.earnedCoins=(acc.earnedCoins||0)-fromBalance;
   acc.coins-=fromBalance;
   const toDebt=requested-fromBalance;
   acc.coinDebt+=toDebt;
   return {debited:fromBalance,debtAdded:toDebt};
+}
+// رد كوينز مكتسبة محجوزة (طلب/استبدال اترفض): يسدد دين reversal الأول،
+// وإلا العميل يسترد كوينز اتعكست مهمتها ويفضل الدين وهميًا.
+function refundEarnedCoins(acc,amount){
+  ensureAccountFields(acc);
+  const n=Math.max(0,Math.floor(Number(amount)||0));
+  const debtPaid=Math.min(acc.coinDebt,n);
+  acc.coinDebt-=debtPaid;
+  acc.coins+=n-debtPaid;acc.earnedCoins=(acc.earnedCoins||0)+n-debtPaid;
+  return n-debtPaid;
 }
 function referralsToday(ownerCode){
   const today=cairoDay();
@@ -1048,6 +1264,7 @@ function refreshPaidOrderFlag(acc){
   if(!acc)return;
   // طلب شحن كوينز لا يُحسب مدفوعًا إلا لو أكّده المالك وأُضيفت كوينزه فعلًا ولم يُلغَ بعدها.
   const has=db.orders.some(o=>o.phone===acc.phone&&o.payWith==='cash'&&Number(o.price)>0&&(o.status==='confirmed'||o.status==='done')&&
+    o.gift!==true&&(!normalizePhone(o.payerPhone)||normalizePhone(o.payerPhone)===normalizePhone(o.phone))&&
     (o.type!=='coin-topup'||(o.coinTopupCredited===true&&o.coinTopupReversed!==true)));
   acc.referralPaidOrderConfirmed=has;
 }
@@ -1466,7 +1683,7 @@ const server=http.createServer(async(req,res)=>{
             return send(req,res,409,{error:'device already registered'});
           existing.deviceId=deviceId;
           existing.deviceReboundAt=new Date().toISOString();
-          existing.phoneVerified=false;existing.deviceVerified=false;existing.verified=false;existing.verifiedAt='';
+          existing.phoneVerified=false;existing.deviceVerified=false;existing.verified=false;existing.verifiedAt='';delete db.phoneOtps[existing.phone];delete db.phoneVerificationRequests[existing.phone];
           save();
         }else if(existing.deviceId!==deviceId)return send(req,res,409,{error:'account already registered on another device'});
         const a=ensureAccountFields(existing);
@@ -1509,7 +1726,209 @@ const server=http.createServer(async(req,res)=>{
       if(changedAccount)save();
       return send(req,res,200,{account:publicAccount(a)});
     }
-    // إثبات الرقم: اعتماد المالك حاليًا فقط (لا يُضبط تلقائيًا من العميل)
+
+    // إثبات الرقم تلقائيًا: العميل يطلب الكود على واتساب رقمه نفسه ويدخله،
+    // إثبات مجاني: العميل يبعت بنفسه رسالة واتساب جاهزة من رقمه إلى رقم
+    // الدعم الثابت، والمالك يطابق رقم المرسل والكود ثم يوافق بضغطة واحدة.
+    // لا إرسال آلي ولا تكلفة على محمد، ولا إثبات من ادعاء التطبيق وحده.
+    if(p==='/api/phone-verification/free-request'&&req.method==='POST'){
+      const b=await body(req);
+      const phone=normalizePhone(b.phone);
+      if(rateLimited(req,'phone-free-verification-request',60,60*60*1000)||
+         rateLimitedKey('phone-free-verification-request-phone:'+phone+':'+clientIp(req),20,60*60*1000))
+        return send(req,res,429,{error:'طلبات كتير، استنى شوية وجرّب تاني',code:'too_many_requests'});
+      const acc=findAccount(phone);
+      const deviceId=validDeviceId(b.deviceId);
+      if(!acc||!deviceId||acc.deviceId!==deviceId)
+        return send(req,res,404,{error:'افتح حساب الكوينز برقمك من جهازك الأول',code:'account_not_found'});
+      ensureAccountFields(acc);
+      if(isVerified(acc))
+        return send(req,res,200,{ok:true,alreadyVerified:true,account:publicAccount(acc)});
+      const now=Date.now();
+      pruneFreeVerifications(now);
+      const previous=isPlainObject(db.phoneVerificationRequests[phone])?db.phoneVerificationRequests[phone]:{};
+      const requests=Array.isArray(previous.requests)?previous.requests:[];
+      const active=activeFreeVerification(phone,now);
+      if(active&&active.deviceId===deviceId){
+        const retryAfterSeconds=Math.max(0,Math.ceil((FREE_VERIFICATION_RESEND_MS-(now-Number(active.createdAt||now)))/1000));
+        return send(req,res,200,Object.assign({ok:true,alreadyPending:true,retryAfterSeconds},freeVerificationPayload(phone,active)));
+      }
+      if(requests.length>=FREE_VERIFICATION_MAX_REQUESTS_PER_DAY)
+        return send(req,res,429,{error:'وصلت لحد طلبات إثبات الرقم النهاردة، جرّب بكرة أو كلّمنا واتساب',code:'free_verification_daily_limit'});
+      let code='';
+      for(let attempt=0;attempt<50;attempt++){
+        code=String(crypto.randomInt(0,1000000)).padStart(6,'0');
+        if(!Object.entries(db.phoneVerificationRequests).some(([otherPhone,r])=>otherPhone!==phone&&activeFreeVerification(otherPhone,now)&&r.code===code))break;
+      }
+      const record={code,deviceId,createdAt:now,expiresAt:now+FREE_VERIFICATION_TTL_MS,requests:[...requests,now]};
+      db.phoneVerificationRequests[phone]=record;save();
+      return send(req,res,200,Object.assign({ok:true},freeVerificationPayload(phone,record)));
+    }
+    if(p==='/api/phone-verification/free-status'&&req.method==='GET'){
+      const phone=normalizePhone(u.searchParams.get('phone')||'');
+      if(rateLimited(req,'phone-free-verification-status',600,60*60*1000)||
+         rateLimitedKey('phone-free-verification-status-phone:'+phone+':'+clientIp(req),120,60*60*1000))
+        return send(req,res,429,{error:'طلبات كتير، استنى شوية وجرّب تاني',code:'too_many_requests'});
+      const acc=findAccount(phone);
+      const deviceId=validDeviceId(String(u.searchParams.get('deviceId')||req.headers['x-device-id']||''));
+      if(!acc||!deviceId||acc.deviceId!==deviceId)
+        return send(req,res,404,{error:'افتح حساب الكوينز برقمك من جهازك الأول',code:'account_not_found'});
+      ensureAccountFields(acc);
+      let changed=tryUnlockReferral(acc);changed=tryUnlockReferralsForOwner(acc)||changed;
+      if(changed)save();
+      if(isVerified(acc))return send(req,res,200,{ok:true,verified:true,pending:false,account:publicAccount(acc)});
+      pruneFreeVerifications(Date.now());
+      const active=activeFreeVerification(phone);
+      if(active&&active.deviceId===deviceId)
+        return send(req,res,200,Object.assign({ok:true,verified:false},freeVerificationPayload(phone,active),{account:publicAccount(acc)}));
+      return send(req,res,200,{ok:true,verified:false,pending:false,expired:true,account:publicAccount(acc)});
+    }
+    // موافقة المالك على طلب الإثبات المجاني بعد ما يشوف الرسالة على واتساب
+    // الأعمال ويتأكد إن رقم المرسل هو رقم الحساب نفسه والكود مطابق.
+    const freeApprove=p.match(/^\/api\/phone-verification\/free-requests\/([^/]+)\/approve$/);
+    if(freeApprove&&req.method==='POST'){
+      if(!(await requireOwner(req,res)))return;
+      const b=await body(req);
+      let phonePart;
+      try{phonePart=decodeURIComponent(freeApprove[1]);}catch(e){return send(req,res,400,{error:'invalid phone'});}
+      const phone=normalizePhone(phonePart);
+      const acc=findAccount(phone);
+      if(!acc)return send(req,res,404,{error:'not found'});
+      ensureAccountFields(acc);
+      if(isVerified(acc)){
+        delete db.phoneVerificationRequests[phone];save();
+        return send(req,res,200,{ok:true,alreadyVerified:true,account:adminAccount(acc)});
+      }
+      pruneFreeVerifications(Date.now());
+      const active=activeFreeVerification(phone);
+      if(!active)return send(req,res,409,{error:'طلب الإثبات انتهى أو مش موجود، خلي العميل يطلب كود جديد من التطبيق',code:'free_verification_expired'});
+      if(acc.deviceId!==active.deviceId)
+        return send(req,res,409,{error:'جهاز الحساب اتغير بعد طلب الإثبات، خلي العميل يطلب كود جديد',code:'free_verification_device_changed'});
+      const senderPhone=normalizePhone(b.senderPhone);
+      const code=String(b.code??'').replace(/[٠-٩]/g,d=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).trim();
+      // اللوحة تبعت تأكيدًا صريحًا بعد مطابقة المالك، أو رقم المرسل والكود.
+      const ownerMatched=b.senderMatchesAccount===true&&b.codeMatchesRequest===true;
+      if(!ownerMatched&&senderPhone!==phone)
+        return send(req,res,400,{error:'رقم مرسل رسالة واتساب لازم يكون هو رقم الحساب نفسه',code:'free_verification_sender_mismatch'});
+      if(!ownerMatched&&code!==active.code)
+        return send(req,res,400,{error:'كود رسالة واتساب مش مطابق لطلب الإثبات',code:'free_verification_code_mismatch'});
+      acc.phoneVerified=true;acc.verifiedAt=new Date().toISOString();
+      acc.phoneVerifiedMethod='whatsapp_free_owner_approved';
+      delete db.phoneVerificationRequests[phone];delete db.phoneOtps[phone];
+      tryUnlockReferral(acc);tryUnlockReferralsForOwner(acc);save();
+      return send(req,res,200,{ok:true,verified:true,account:adminAccount(acc)});
+    }
+    const freeReject=p.match(/^\/api\/phone-verification\/free-requests\/([^/]+)\/reject$/);
+    if(freeReject&&req.method==='POST'){
+      if(!(await requireOwner(req,res)))return;
+      await body(req);
+      let phonePart;
+      try{phonePart=decodeURIComponent(freeReject[1]);}catch(e){return send(req,res,400,{error:'invalid phone'});}
+      const phone=normalizePhone(phonePart);
+      const acc=findAccount(phone);
+      if(!acc)return send(req,res,404,{error:'not found'});
+      const hadRequest=!!activeFreeVerification(phone);
+      if(db.phoneVerificationRequests[phone]){
+        const requests=Array.isArray(db.phoneVerificationRequests[phone].requests)?db.phoneVerificationRequests[phone].requests:[];
+        if(requests.length)db.phoneVerificationRequests[phone]={requests};
+        else delete db.phoneVerificationRequests[phone];
+      }
+      save();
+      return send(req,res,200,{ok:true,rejected:hadRequest,account:adminAccount(acc)});
+    }
+    // من غير أي موافقة يدوية من المالك. مقفول تمامًا لحد ربط الخدمة الرسمية.
+    if(p==='/api/phone-verification/request'&&req.method==='POST'){
+      const b=await body(req);
+      const phone=normalizePhone(b.phone);
+      if(rateLimited(req,'phone-otp-request',30,60*60*1000)||
+         rateLimitedKey('phone-otp-request-phone:'+phone+':'+clientIp(req),10,60*60*1000))
+        return send(req,res,429,{error:'طلبات كتير، استنى شوية وجرّب تاني',code:'too_many_requests'});
+      const acc=findAccount(phone);
+      const deviceId=validDeviceId(b.deviceId);
+      // رد موحّد لا يكشف هل الرقم مسجل أو مربوط بجهاز تاني.
+      if(!acc||!deviceId||acc.deviceId!==deviceId)
+        return send(req,res,404,{error:'افتح حساب الكوينز برقمك من جهازك الأول',code:'account_not_found'});
+      ensureAccountFields(acc);
+      if(isVerified(acc))
+        return send(req,res,200,{ok:true,alreadyVerified:true,account:publicAccount(acc)});
+      if(!whatsappOtpConfigured())
+        return send(req,res,503,{error:'إثبات الرقم بكود واتساب هيتفتح قريبًا',code:'whatsapp_otp_not_available'});
+      const now=Date.now();
+      prunePhoneOtps(now);
+      const previous=isPlainObject(db.phoneOtps[phone])?db.phoneOtps[phone]:{};
+      const sends=otpSendsToday(previous,now);
+      const lastSentAt=sends.length?Math.max(...sends.map(Number)):0;
+      if(lastSentAt&&now-lastSentAt<WHATSAPP_OTP_RESEND_MS){
+        const retryAfterSeconds=Math.ceil((WHATSAPP_OTP_RESEND_MS-(now-lastSentAt))/1000);
+        res.setHeader('Retry-After',String(retryAfterSeconds));
+        return send(req,res,429,{error:'استنى دقيقة قبل ما تطلب كود جديد',code:'otp_resend_too_soon',retryAfterSeconds});
+      }
+      if(sends.length>=WHATSAPP_OTP_MAX_SENDS_PER_DAY)
+        return send(req,res,429,{error:'وصلت لحد أكواد النهاردة، جرّب بكرة أو كلّمنا واتساب',code:'otp_daily_limit'});
+      if(otpGlobalSendsToday(now)>=WHATSAPP_OTP_DAILY_CAP)
+        return send(req,res,503,{error:'إثبات الرقم مش متاح دلوقتي، جرّب بعد شوية',code:'otp_capacity_reached'});
+      const code=String(crypto.randomInt(0,1000000)).padStart(6,'0');
+      // نحجز محاولة الإرسال قبل النداء الخارجي عشان التوازي ما يعديش حدود
+      // التكلفة، لكن الكود نفسه لا يبقى صالحًا إلا لو واتساب قبل الإرسال.
+      const record={sends:[...sends,now],sendDay:cairoDay()};
+      db.phoneOtps[phone]=record;save();
+      const delivered=await sendWhatsAppOtp(phone,code);
+      if(!delivered)
+        return send(req,res,502,{error:'معرفناش نبعت الكود دلوقتي، اتأكد إن الرقم عليه واتساب وجرّب تاني',code:'otp_send_failed'});
+      record.codeHash=otpCodeHash(phone,deviceId,code);
+      record.deviceId=deviceId;
+      record.expiresAt=now+WHATSAPP_OTP_TTL_MS;
+      record.attempts=0;
+      record.lastSentAt=now;
+      save();
+      return send(req,res,200,{ok:true,sent:true,
+        expiresInSeconds:Math.floor(WHATSAPP_OTP_TTL_MS/1000),
+        resendAfterSeconds:Math.floor(WHATSAPP_OTP_RESEND_MS/1000),
+        maskedPhone:phone.slice(0,3)+'••••'+phone.slice(-4)});
+    }
+    if(p==='/api/phone-verification/confirm'&&req.method==='POST'){
+      const b=await body(req);
+      const phone=normalizePhone(b.phone);
+      if(rateLimited(req,'phone-otp-confirm',60,60*60*1000)||
+         rateLimitedKey('phone-otp-confirm-phone:'+phone+':'+clientIp(req),20,60*60*1000))
+        return send(req,res,429,{error:'محاولات كتير، استنى شوية وجرّب تاني',code:'too_many_requests'});
+      const acc=findAccount(phone);
+      const deviceId=validDeviceId(b.deviceId);
+      if(!acc||!deviceId||acc.deviceId!==deviceId)
+        return send(req,res,404,{error:'افتح حساب الكوينز برقمك من جهازك الأول',code:'account_not_found'});
+      ensureAccountFields(acc);
+      if(isVerified(acc))
+        return send(req,res,200,{ok:true,alreadyVerified:true,account:publicAccount(acc)});
+      const code=String(b.code??'').replace(/[٠-٩]/g,d=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).trim();
+      if(!/^\d{6}$/.test(code))
+        return send(req,res,400,{error:'اكتب الكود المكوّن من 6 أرقام اللي وصلك واتساب',code:'otp_invalid_format'});
+      const now=Date.now();
+      prunePhoneOtps(now);
+      const record=db.phoneOtps[phone];
+      if(!record||!record.codeHash||record.deviceId!==deviceId||record.expiresAt<=now)
+        return send(req,res,400,{error:'الكود انتهى أو مش موجود، اطلب كود جديد',code:'otp_expired'});
+      if((record.attempts||0)>=WHATSAPP_OTP_MAX_ATTEMPTS){
+        delete record.codeHash;delete record.deviceId;delete record.expiresAt;save();
+        return send(req,res,429,{error:'محاولات كتير غلط، اطلب كود جديد',code:'otp_too_many_attempts'});
+      }
+      const expected=Buffer.from(record.codeHash,'hex');
+      const actual=Buffer.from(otpCodeHash(phone,deviceId,code),'hex');
+      const matches=expected.length===actual.length&&crypto.timingSafeEqual(expected,actual);
+      if(!matches){
+        record.attempts=(record.attempts||0)+1;
+        const attemptsLeft=Math.max(0,WHATSAPP_OTP_MAX_ATTEMPTS-record.attempts);
+        if(attemptsLeft<=0){delete record.codeHash;delete record.deviceId;delete record.expiresAt;}
+        save();
+        return send(req,res,400,{error:'الكود غلط، اتأكد منه وجرّب تاني',code:'otp_wrong',attemptsLeft});
+      }
+      delete record.codeHash;delete record.deviceId;delete record.expiresAt;delete record.attempts;
+      acc.phoneVerified=true;acc.verifiedAt=new Date().toISOString();
+      acc.phoneVerifiedMethod='whatsapp_otp';delete db.phoneVerificationRequests[phone];
+      tryUnlockReferral(acc);tryUnlockReferralsForOwner(acc);
+      save();
+      return send(req,res,200,{ok:true,verified:true,account:publicAccount(acc)});
+    }
+    // إثبات الرقم يدويًا من المالك: احتياطي فقط، والطريق الأساسي كود واتساب فوق.
     const vm=p.match(/^\/api\/accounts\/([^/]+)\/verify$/);
     if(vm&&req.method==='POST'){
       if(!(await requireOwner(req,res)))return;
@@ -1521,8 +1940,9 @@ const server=http.createServer(async(req,res)=>{
       ensureAccountFields(a);
       const alreadyVerified=isVerified(a);
       a.phoneVerified=true;
-      if(!alreadyVerified)a.verifiedAt=new Date().toISOString();
-      tryUnlockReferral(a);save();
+      if(!alreadyVerified){a.verifiedAt=new Date().toISOString();a.phoneVerifiedMethod='owner_manual';}
+      delete db.phoneVerificationRequests[a.phone];delete db.phoneOtps[a.phone];
+      tryUnlockReferral(a);tryUnlockReferralsForOwner(a);save();
       return send(req,res,200,{ok:true,alreadyVerified,account:adminAccount(a)});
     }
     // إعادة ربط جهاز/استرجاع رقم محجوز: للمالك فقط.
@@ -1553,7 +1973,7 @@ const server=http.createServer(async(req,res)=>{
         }
         // إلغاء كل صور الإثبات القديمة أيضًا، وإلا أعادها ensureAccountFields من deviceVerified/verified.
         acc.phoneVerified=false;acc.deviceVerified=false;acc.verified=false;
-        acc.verifiedAt='';acc.phoneVerifiedRevokedAt=new Date().toISOString();
+        acc.verifiedAt='';acc.phoneVerifiedRevokedAt=new Date().toISOString();delete db.phoneOtps[acc.phone];delete db.phoneVerificationRequests[acc.phone];
         save();
         return send(req,res,200,{ok:true,unbound:true,phone:acc.phone,deviceId:'',
           previousDeviceId:acc.previousDeviceId||'',deviceUnboundAt:acc.deviceUnboundAt,
@@ -1566,12 +1986,16 @@ const server=http.createServer(async(req,res)=>{
         other.previousDeviceId=other.deviceId;other.deviceId='';
         other.deviceUnboundAt=new Date().toISOString();
         other.phoneVerified=false;other.deviceVerified=false;other.verified=false;
-        other.verifiedAt='';other.phoneVerifiedRevokedAt=new Date().toISOString();
+        other.verifiedAt='';other.phoneVerifiedRevokedAt=new Date().toISOString();delete db.phoneOtps[other.phone];delete db.phoneVerificationRequests[other.phone];
       }
       // بعد فك ربط سابق deviceId فارغ: نحتفظ بـpreviousDeviceId المسجل بدل مسحه.
+      const deviceChanged=acc.deviceId!==newDeviceId;
       acc.previousDeviceId=acc.deviceId||acc.previousDeviceId||'';
       acc.deviceId=newDeviceId;
       acc.deviceReboundAt=new Date().toISOString();
+      // أي طلب إثبات مربوط بالجهاز القديم يموت مع تغيير الجهاز، فلا يظهر
+      // في اللوحة كود قديم لا يمكن الموافقة عليه ولا يلخبط العميل.
+      if(deviceChanged){delete db.phoneOtps[acc.phone];delete db.phoneVerificationRequests[acc.phone];}
       save();
       return send(req,res,200,{ok:true,phone:acc.phone,deviceId:newDeviceId,account:adminAccount(acc)});
     }
@@ -1604,10 +2028,11 @@ const server=http.createServer(async(req,res)=>{
       if(rateLimited(req,'track',600,60*60*1000)||rateLimitedKey('track-code:'+code+':'+clientIp(req),60,60*60*1000))
         return send(req,res,429,{error:'too many requests'});
       const order=code?db.orders.find(o=>String(o.id).toUpperCase()===code.toUpperCase()):null;
-      if(order&&phone&&normalizePhone(order.phone)===phone)
+      const payerPhone=order?normalizePhone(order.payerPhone||order.accountPhone||''):''; 
+      if(order&&phone&&(normalizePhone(order.phone)===phone||(payerPhone&&payerPhone===phone)))
         return send(req,res,200,{ok:true,order:{id:order.id,status:order.status,phone:order.phone,
           carrier:order.carrier,carrierKey:order.carrierKey||'',bundle:order.bundle,price:order.price,
-          payWith:order.payWith,coinsHeld:order.coinsHeld||0,createdAt:order.createdAt,updatedAt:order.updatedAt||order.createdAt}});
+          payWith:order.payWith,coinsHeld:(payerPhone&&payerPhone===phone)?(order.coinsHeld||0):0,createdAt:order.createdAt,updatedAt:order.updatedAt||order.createdAt}});
       const redemption=code?db.redemptions.find(r=>String(r.id).toUpperCase()===code.toUpperCase()):null;
       if(redemption&&phone&&normalizePhone(redemption.phone)===phone)
         return send(req,res,200,{ok:true,redemption:{id:redemption.id,status:redemption.status,phone:redemption.phone,
@@ -1886,7 +2311,9 @@ const server=http.createServer(async(req,res)=>{
       acc.wheelSpinsToday+=1;save();
       return send(req,res,200,{ok:true,prize:WHEEL_PRIZE_COINS,prizeCoins:WHEEL_PRIZE_COINS,creditedCoins:credited,spinsToday:acc.wheelSpinsToday,spinsRemaining:WHEEL_MAX_SPINS_PER_DAY-acc.wheelSpinsToday,activityToday:acc.activityToday,nextRequiredActivityToday:acc.wheelSpinsToday<WHEEL_MAX_SPINS_PER_DAY?(acc.wheelSpinsToday+1)*WHEEL_ACTIVITY_PER_SPIN:null,account:publicAccount(acc)});
     }
-    // الطلبات: كاش (شحن سريع بدون تسجيل مسموح) أو كوينز (جهاز مسجل + رقم مُثبت + حجز فوري)،
+    // الطلبات: كاش (شحن سريع بدون تسجيل مسموح) أو كوينز (جهاز مسجل + رقم مُثبت + حجز فوري).
+    // هدية باقة بالكوينز: phone هو رقم الصديق اللي هيتشحن، وpayerPhone هو حساب
+    // المرسل اللي تتخصم منه الكوينز وترجع له كاملة مرة واحدة لو اترفضت.
     // أو شحن كوينز خاص من التطبيق: carrier:"coins" بالظبط وbundle:"شحن كوينز <pack>" ودفع كاش.
     // الباقة والشركة والسعر دائمًا من كتالوج/قواعد السيرفر، لا من العميل.
     if(p==='/api/orders'&&req.method==='POST'){
@@ -1900,7 +2327,10 @@ const server=http.createServer(async(req,res)=>{
       if(payWith!=='cash'&&payWith!=='coins')return send(req,res,400,{error:'invalid payWith'});
       const idemKey=idempotencyKeyOf(req,b);
       if(idemKey===null)return send(req,res,400,{error:'invalid idempotencyKey'});
-      const idemScope='order:'+payWith+':'+phone;
+      const payerPhone=payWith==='coins'?(normalizePhone(b.payerPhone)||phone):phone;
+      if(payWith==='coins'&&b.payerPhone!==undefined&&!normalizePhone(b.payerPhone))
+        return send(req,res,400,{error:'invalid payer phone',code:'invalid_payer_phone'});
+      const idemScope='order:'+payWith+':'+payerPhone;
       // شحن الكوينز: صيغة التطبيق بالحرف فقط. أي صيغة ملتوية أخرى لـcarrier (Coins/مسافات/كوينز/مصفوفة...)
       // لا تدخل هذا المسار وتسقط في تحقق الكتالوج أسفل كشركة غير معروفة فتُرفض.
       if(b.carrier==='coins'){
@@ -1952,7 +2382,12 @@ const server=http.createServer(async(req,res)=>{
       const lookup=lookupOrderBundle(b);
       if(lookup.error)return send(req,res,lookup.status||400,{error:lookup.error,code:lookup.code||undefined});
       const price=lookup.price;
-      const account=findAccount(phone);
+      const isCoinGift=payWith==='coins'&&(b.gift===true||payerPhone!==phone);
+      if(isCoinGift&&payerPhone===phone)
+        return send(req,res,400,{error:'رقم الصديق لازم يكون مختلف عن رقم حسابك',code:'gift_same_phone'});
+      if(isCoinGift&&(!String(b.giftName||'').trim()))
+        return send(req,res,400,{error:'اكتب اسم اللي هتهديه الباقة',code:'gift_name_required'});
+      const account=findAccount(payerPhone);
       let coinsHeld=0;
       if(payWith==='coins'){
         const orderDeviceId=validDeviceId(b.deviceId);
@@ -1966,7 +2401,8 @@ const server=http.createServer(async(req,res)=>{
       // idempotency بعد التحقق من الباقة وجهاز/إثبات طلب الكوينز: معرفة الرقم والمفتاح وحدهما
       // لا ترجع طلب كوينز لجهاز غلط. فحص الرصيد بعدها حتى التكرار يرجع الطلب الأصلي لا خطأ رصيد.
       const previousIdem=idempotencyLookup(idemScope,idemKey);
-      const orderFingerprint=lookup.carrierKey+':'+lookup.bundle.name+':'+payWith;
+      const orderFingerprint=lookup.carrierKey+':'+lookup.bundle.name+':'+payWith+':'+phone+':'+
+        (isCoinGift?'gift:'+String(b.giftName||'').trim().slice(0,80)+':'+String(b.giftMessage||'').trim().slice(0,300):'self');
       if(idempotencyConflict(previousIdem,orderFingerprint))
         return send(req,res,409,{error:'نفس مفتاح الطلب اتستخدم لطلب مختلف',code:'idempotency_conflict'});
       if(previousIdem){
@@ -1981,6 +2417,13 @@ const server=http.createServer(async(req,res)=>{
         if(pendingForPhone>=10)
           return send(req,res,429,{error:'عندك طلبات معلقة كتير، استنى تأكيدها الأول',code:'too_many_pending_orders'});
       }
+      if(payWith==='coins'){
+        const pendingForPayer=db.orders.filter(o=>o.status==='pending'&&
+          normalizePhone(o.payerPhone||o.accountPhone||o.phone)===payerPhone).length;
+        const pendingForRecipient=db.orders.filter(o=>o.phone===phone&&o.status==='pending').length;
+        if(pendingForPayer>=10||pendingForRecipient>=10)
+          return send(req,res,429,{error:'عندك طلبات معلقة كتير، استنى تأكيدها الأول',code:'too_many_pending_orders'});
+      }
       let coinsHeldPurchased=0,coinsHeldEarned=0;
       if(payWith==='coins'){
         coinsHeldPurchased=Math.min(account.purchasedCoins||0,coinsHeld);
@@ -1993,10 +2436,10 @@ const server=http.createServer(async(req,res)=>{
       const o={id:newOrderId(),phone,
         carrier:lookup.carrierKey,carrierKey:lookup.carrierKey,carrierName:lookup.carrierName,
         bundle:String(lookup.bundle.name).slice(0,200),price,payWith,coinsHeld,coinsHeldPurchased,coinsHeldEarned,
-        gift:b.gift===true,giftName:cleanText(b.giftName,80),giftMessage:cleanText(b.giftMessage,300),
-        referralCode:cleanText(b.referralCode,32).toUpperCase(),
+        gift:b.gift===true||payerPhone!==phone,giftName:cleanText(b.giftName,80),giftMessage:cleanText(b.giftMessage,300),
+        referralCode:payerPhone===phone&&b.gift!==true?cleanText(b.referralCode,32).toUpperCase():'',
         customerName:cleanText(b.customerName,80),paymentMethod:cleanText(b.paymentMethod,60),
-        note:cleanText(b.note,300),
+        note:cleanText(b.note,300),payerPhone:payWith==='coins'?payerPhone:'',
         registered:!!account,accountPhone:account?account.phone:'',
         deviceId:validDeviceId(b.deviceId)||'',
         status:'pending',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
@@ -2060,17 +2503,20 @@ const server=http.createServer(async(req,res)=>{
         o.coinTopupReversedAt=new Date().toISOString();
       }
       if((next==='cancelled'||next==='rejected')&&o.coinsHeld>0&&!o.coinsRefunded){
-        const acc=findAccount(o.phone);
-        if(acc){ensureAccountFields(acc);acc.coins+=o.coinsHeld;
+        // الرد لحساب الدافع نفسه (المرسل في الهدية)، كاملًا وبنفس تقسيمة
+        // المكتسبة/المشتراة، ومرة واحدة فقط بعلم coinsRefunded.
+        const acc=findAccount(normalizePhone(o.payerPhone)||normalizePhone(o.accountPhone)||o.phone);
+        if(acc){ensureAccountFields(acc);
           const rp=Math.max(0,Math.min(o.coinsHeld,Math.floor(Number(o.coinsHeldPurchased)||0)));
-          acc.purchasedCoins=(acc.purchasedCoins||0)+rp;
-          acc.earnedCoins=(acc.earnedCoins||0)+(o.coinsHeld-rp);}
+          acc.coins+=rp;acc.purchasedCoins=(acc.purchasedCoins||0)+rp;
+          refundEarnedCoins(acc,o.coinsHeld-rp);}
         o.coinsRefunded=true;
       }
       // أول طلب مدفوع مؤكد يفتح الإحالة: كاش فقط، سعره>0، ورقمه هو رقم حساب الصديق نفسه.
       // طلب الدفع بالكوينز لا يُحسب طلبًا مدفوعًا، وطلب لرقم آخر لا يفتح إحالة هذا الحساب.
       // شحن الكوينز يُحسب فقط كطلب مدفوع حقيقي مؤكد أُضيفت كوينزه ولم يُلغَ (لا معلق ولا مرفوض).
       if((o.status==='confirmed'||o.status==='done')&&o.payWith==='cash'&&Number(o.price)>0&&
+        o.gift!==true&&(!normalizePhone(o.payerPhone)||normalizePhone(o.payerPhone)===normalizePhone(o.phone))&&
         (!isCoinTopup||(o.coinTopupCredited===true&&o.coinTopupReversed!==true))){
         const acc=findAccount(o.phone);
         if(acc&&normalizePhone(acc.phone)===normalizePhone(o.phone)){
@@ -2153,7 +2599,7 @@ const server=http.createServer(async(req,res)=>{
       if(r.status!=='pending')
         return send(req,res,409,{error:'الاستبدال ده مش معلق ومش قابل للإلغاء من التطبيق',code:'redemption_not_pending',status:r.status});
       r.status='cancelled';r.updatedAt=new Date().toISOString();
-      if(!r.coinsRefunded){a.coins+=r.coins;a.earnedCoins=(a.earnedCoins||0)+r.coins;r.coinsRefunded=true;}
+      if(!r.coinsRefunded){refundEarnedCoins(a,r.coins);r.coinsRefunded=true;}
       save();
       return send(req,res,200,{ok:true,redemption:r,balance:a.coins});
     }
@@ -2174,7 +2620,7 @@ const server=http.createServer(async(req,res)=>{
       r.status=next;r.updatedAt=new Date().toISOString();
       if((next==='rejected'||next==='cancelled')&&(was==='pending'||was==='approved')&&!r.coinsRefunded){
         const acc=findAccount(r.phone);
-        if(acc){ensureAccountFields(acc);acc.coins+=r.coins;acc.earnedCoins=(acc.earnedCoins||0)+r.coins;}
+        if(acc){refundEarnedCoins(acc,r.coins);}
         r.coinsRefunded=true;
       }
       save();

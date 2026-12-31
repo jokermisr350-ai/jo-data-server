@@ -2,13 +2,37 @@
 // رابط الإحالة العام + إحالة محمية 5/3 (معلقة حتى إثبات الرقم ونشاط مؤكد أو أول طلب مدفوع مؤكد)
 // + تجهيز ربط AdMob rewarded SSV وayeT-Studios Offerwall S2S (لا يمنح أي كوينز من ادعاء العميل وحده).
 // + عجلة حتى 3 لفات يوميًا (5 أنشطة مؤكدة منفصلة لكل لفة، جائزة 2 ثابتة) وهدية يوم بسلسلة 1،1،2،2،3،4،5، الكل داخل حد 100 يوميًا.
+// + هدية ترحيبية 5 كوينز مرة واحدة للحساب/الجهاز، وتتبع طلب برقمه+رقم صاحبه، وإلغاء استبدال معلق من العميل.
+// + شحن كوينز خاص (carrier:"coins"، باقات 200/500/1000/2000/4000 بسعر السيرفر) يُضاف مرة واحدة عند تأكيد المالك،
+//   وفك ربط جهاز من اللوحة بـ{phone} فقط مع إلغاء إثبات الرقم حتى إعادة الإثبات بعد الربط الجديد.
 // التفعيل الحقيقي مشروط بمتغيرات البيئة الموثقة أسفل، وبمراجعة/اختبار خارج هذا الملف.
+//
+// متغيرات البيئة:
+//   PORT, OWNER_TOKEN (لازم يكون طويل وعشوائي), ACTIVITY_CALLBACK_SECRET
+//   DATA_FILE أو DB_FILE: مسار data.json الصريح. أو DATA_DIR: مجلد البيانات (يفضل volume دائم في Railway).
+//     الافتراضي: data.json جنب هذا الملف. النسخة الاحتياطية دائمًا <data>.bak جنبه.
+//   CATALOG_SEED_FILE: مسار catalog.seed.json (الافتراضي جنب هذا الملف).
+//   APP_DOWNLOAD_URL: رابط تحميل التطبيق الذي يظهر كزر في صفحة /ref (https مفضل).
+//   CORS_ALLOWED_ORIGINS: أصول إضافية مسموحة مفصولة بفواصل (غير file/null وlocalhost ونفس الأصل).
+//   ADMOB_*, AYET_* كما في أقسامها أسفل. بدون مفاتيح شركات تظل callbacks مقفولة.
+//   CATALOG_MIN_TOTAL_BUNDLES / CATALOG_MIN_PER_CARRIER: حد أدنى لنشر كتالوج (افتراضي 20 / 3) ضد اللصق الناقص.
+//   OWNER_LOCK_BASE_MS: مدة أول قفل لتوكن المالك (افتراضي 60000، وتتصاعد ×5 حتى ساعة). للاختبار أساسًا.
+//   PRESENCE_TTL_MS: عمر حضور «المتصلون الآن» (افتراضي 70000). للاختبار أساسًا.
+//
+// قرارات موثقة:
+//   CORS: التطبيق WebView من file:// يرسل Origin: null، ولوحة المالك نفس الأصل فلا تحتاج CORS أصلًا.
+//     لذلك نعكس Origin فقط لـ null/file وlocalhost/127.0.0.1 ونفس Host وما في CORS_ALLOWED_ORIGINS،
+//     وأي موقع آخر لا يأخذ Access-Control-Allow-Origin فلا يستطيع قراءة الردود من متصفح.
+//   عنوان العميل خلف Railway: آخر قيمة في X-Forwarded-For هي التي أضافها بروكسي Railway،
+//     والقيم الأولى يكتبها العميل فيمكن تزويرها. لذلك نستخدم الأخيرة إن كانت IP صالحة، وإلا عنوان socket.
+//     حدود المسارات الحساسة مقيدة بالرقم/الجهاز أيضًا حتى لا تُحظر شبكة NAT جماعية بلا داعٍ.
+//   قفل المالك: بعد 5 محاولات خاطئة من نفس IP يُقفل 1د ثم 5د ثم 25د ثم ساعة كحد أقصى،
+//     وأثناء القفل حتى التوكن الصحيح من نفس IP يُرفض 429 (قفل حقيقي لا مجرد تأخير).
 const http=require('http'),https=require('https'),fs=require('fs'),path=require('path'),crypto=require('crypto');
 const PORT=process.env.PORT||3000;
 const OWNER_TOKEN=process.env.OWNER_TOKEN||'';
 const ACTIVITY_CALLBACK_SECRET=process.env.ACTIVITY_CALLBACK_SECRET||'';
 // --- AdMob (معرّفات غير سرية؛ لا توجد مفاتيح سرية لـAdMob في هذا الربط) ---
-// App ID ووحدة الإعلان المكافئ كما أُعطيا. يمكن تجاوزهما من البيئة عند تغيير الحساب/الوحدة لاحقًا.
 const ADMOB_APP_ID=process.env.ADMOB_APP_ID||'ca-app-pub-2294539030021661~7409476171';
 const ADMOB_REWARDED_AD_UNIT_ID=process.env.ADMOB_REWARDED_AD_UNIT_ID||'ca-app-pub-2294539030021661/5279861655';
 // في SSV callback ترسل Google قيمة ad_unit رقمية عادة (الجزء بعد /)، فنقبل الصورتين ونرفض غيرهما.
@@ -22,58 +46,253 @@ const ADMOB_REWARD_ITEM=process.env.ADMOB_REWARD_ITEM||''; // اختياري: إ
 const ADMOB_MAX_COINS_PER_CALLBACK=Math.max(1,Math.min(100,parseInt(process.env.ADMOB_MAX_COINS_PER_CALLBACK,10)||10));
 const ADMOB_SSV_MAX_AGE_MS=Math.max(60000,parseInt(process.env.ADMOB_SSV_MAX_AGE_MS,10)||24*60*60*1000);
 // --- ayeT-Studios Offerwall (السر من البيئة فقط؛ لا يُكتب أي مفتاح حقيقي في الملف) ---
-// AYET_API_KEY هو Publisher API key المستخدم في HMAC. AYET_CALLBACK_SECRET اسم بديل مقبول لنفس السر.
 const AYET_API_KEY=process.env.AYET_API_KEY||process.env.AYET_CALLBACK_SECRET||'';
 // إن وُجد السر يعمل المسار، إلا إذا أوقفه المالك صراحة بـ AYET_CALLBACK_ENABLED=false.
 const AYET_CALLBACK_ENABLED=!!AYET_API_KEY&&process.env.AYET_CALLBACK_ENABLED!=='false';
-// اختياري: تقييد placement/adslot إن ضُبطا في البيئة بعد موافقة ayeT.
 const AYET_PLACEMENT_IDENTIFIER=process.env.AYET_PLACEMENT_IDENTIFIER||'';
 const AYET_ADSLOT_ID=process.env.AYET_ADSLOT_ID||'';
-const DB_FILE=path.join(__dirname,'data.json');
+// --- مسار البيانات: يحترم متغيرات البيئة، والافتراضي جنب الملف كما كان ---
+const DB_FILE=process.env.DATA_FILE||process.env.DB_FILE||(process.env.DATA_DIR?path.join(process.env.DATA_DIR,'data.json'):path.join(__dirname,'data.json'));
+const DB_BAK_FILE=DB_FILE+'.bak';
+const CATALOG_SEED_FILE=process.env.CATALOG_SEED_FILE||path.join(__dirname,'catalog.seed.json');
+const CORS_ALLOWED_ORIGINS=String(process.env.CORS_ALLOWED_ORIGINS||'').split(',').map(s=>s.trim()).filter(Boolean);
+const CATALOG_MIN_TOTAL_BUNDLES=Math.max(4,parseInt(process.env.CATALOG_MIN_TOTAL_BUNDLES,10)||20);
+const CATALOG_MIN_PER_CARRIER=Math.max(1,parseInt(process.env.CATALOG_MIN_PER_CARRIER,10)||3);
+const OWNER_LOCK_BASE_MS=Math.max(100,parseInt(process.env.OWNER_LOCK_BASE_MS,10)||60000);
+const PRESENCE_TTL_MS=Math.max(100,parseInt(process.env.PRESENCE_TTL_MS,10)||70000);
+const PRESENCE_MAX_TOTAL=10000;
+const PRESENCE_MAX_PER_IP=20;
 const DAILY_EARN_CAP=100;              // حد الكسب اليومي: 100 كوينز
+const WELCOME_GIFT_COINS=5;            // هدية ترحيبية مرة واحدة للحساب/الجهاز
 const REFERRAL_OWNER_COINS=5;          // صاحب الرابط
 const REFERRAL_FRIEND_COINS=3;         // الصديق الداخل بالرابط
 const REFERRAL_DAILY_LIMIT=10;         // أقصى إحالات جديدة يوميًا لصاحب الرابط
 const REFERRAL_ACTIVITY_REQUIRED=15;   // نشاط حقيقي مؤكد من شبكة إعلانات/مهام
-// العجلة: حتى 3 لفات يوميًا، كل لفة بعد 5 إعلانات/أنشطة مؤكدة منفصلة لها
-// (اللفة الأولى عند 5 اليوم، والثانية عند 10، والثالثة عند 15)، والجائزة 2 كوينز ثابتة داخل حد 100.
-// لا تُستهلك اللفة لو شرط النشاط غير مكتمل أو حد اليوم لا يكفي الجائزة كاملة.
 const WHEEL_MAX_SPINS_PER_DAY=3;
 const WHEEL_ACTIVITY_PER_SPIN=5;
 const WHEEL_PRIZE_COINS=2;
-// هدية اليوم: مرة يوميًا بعد نشاط مؤكد واحد على الأقل في اليوم، داخل حد 100،
-// بسلسلة أيام متتالية 1،1،2،2،3،4،5 ثم تعيد من الأول. لا تعتمد على أي متغير بيئة للمبلغ.
 const DAILY_GIFT_ACTIVITY_REQUIRED_TODAY=1;
 const DAILY_GIFT_STREAK_REWARDS=[1,1,2,2,3,4,5];
+const CARRIER_KEYS=['vodafone','etisalat','orange','we'];
+// شحن/شراء الكوينز من التطبيق: باقات ثابتة فقط، والسعر دائمًا من السيرفر (20 كوينز = 1 جنيه).
+const COIN_TOPUP_PACKS=[200,500,1000,2000,4000];
+const DANGEROUS_KEYS=new Set(['__proto__','constructor','prototype']);
 let db;
-function save(){fs.writeFileSync(DB_FILE,JSON.stringify(db,null,2));}
-// التحقق من اكتمال الكتالوج: لازم carriers موجودة وكل شركة عندها باقات
-function catalogError(c){
-  if(!c||typeof c!=='object'||Array.isArray(c))return 'الكتالوج غير صالح';
-  if(!c.carriers||typeof c.carriers!=='object'||Array.isArray(c.carriers)||!Object.keys(c.carriers).length)
+let storageStatus='ok'; // ok | recovered-from-backup | quarantined-corrupt-fresh | save-error
+function isPlainObject(v){return !!v&&typeof v==='object'&&!Array.isArray(v);}
+function nullProtoMap(obj){return Object.assign(Object.create(null),isPlainObject(obj)?obj:{});}
+// كتابة ذرية: ملف مؤقت في نفس المجلد ثم rename، مع fsync للملف والمجلد قدر الإمكان.
+// لو انقطع التيار في المنتصف يبقى إما القديم كاملًا أو الجديد كاملًا، لا نصف ملف.
+function atomicWriteFile(file,content){
+  const dir=path.dirname(file);
+  fs.mkdirSync(dir,{recursive:true});
+  const tmp=file+'.tmp-'+process.pid+'-'+crypto.randomBytes(6).toString('hex');
+  try{
+    const fd=fs.openSync(tmp,'w');
+    try{fs.writeSync(fd,content);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+    fs.renameSync(tmp,file);
+  }catch(e){try{fs.unlinkSync(tmp);}catch(_){}throw e;}
+  try{const dfd=fs.openSync(dir,'r');try{fs.fsyncSync(dfd);}finally{fs.closeSync(dfd);}}catch(e){}
+}
+// حضور «المتصلون الآن» في الذاكرة فقط (ينتهي خلال ثوانٍ، ولا يستحق الكتابة على القرص).
+const presenceByDevice=new Map(); // hash(deviceId) -> {ip, at}
+function prunePresence(){
+  const now=Date.now();
+  for(const [k,v] of presenceByDevice)if(now-v.at>=PRESENCE_TTL_MS)presenceByDevice.delete(k);
+  return now;
+}
+function onlineCount(){prunePresence();return presenceByDevice.size;}
+function save(){
+  try{
+    if(isPlainObject(db))db.presence={}; // الشكل القديم محفوظ في الملف، والقيم الحية في الذاكرة
+    const content=JSON.stringify(db,null,2);
+    atomicWriteFile(DB_FILE,content);
+    // نسخة احتياطية بعد كل حفظ ناجح: .bak دائمًا آخر حالة سليمة معروفة.
+    try{atomicWriteFile(DB_BAK_FILE,content);}catch(e){console.error('WARNING: backup write failed:',e.message);}
+    if(storageStatus==='save-error')storageStatus='ok';
+    return true;
+  }catch(e){
+    // لا نوقع الطلب ولا نمسح شيئًا؛ نصرخ في اللوج ونظهر الحالة في /api/health.
+    console.error('CRITICAL: data save failed, in-memory state may be lost on restart:',e);
+    storageStatus='save-error';
+    return false;
+  }
+}
+function hasDangerousKey(value,depth){
+  if(!value||typeof value!=='object'||(depth||0)>12)return false;
+  if(Array.isArray(value))return value.some(v=>hasDangerousKey(v,(depth||0)+1));
+  for(const k of Object.keys(value)){
+    if(DANGEROUS_KEYS.has(k))return true;
+    if(hasDangerousKey(value[k],(depth||0)+1))return true;
+  }
+  return false;
+}
+// فحص أساسي للكتالوج المحفوظ/seed: 4 شركات وكل شركة عندها باقات.
+function catalogBasicError(c){
+  if(!isPlainObject(c))return 'الكتالوج غير صالح';
+  if(!isPlainObject(c.carriers)||!Object.keys(c.carriers).length)
     return 'الكتالوج ناقص: carriers غير موجودة — غالبًا اللصق اتقطع، انسخ الملف كله وحاول تاني';
-  for(const k of['vodafone','etisalat','orange','we']){
+  for(const k of CARRIER_KEYS){
     const car=c.carriers[k];
-    if(!car||typeof car!=='object')return 'الكتالوج ناقص: شركة '+k+' غير موجودة — غالبًا اللصق اتقطع';
+    if(!isPlainObject(car))return 'الكتالوج ناقص: شركة '+k+' غير موجودة — غالبًا اللصق اتقطع';
     if(!Array.isArray(car.bundles)||!car.bundles.length)
       return 'الكتالوج ناقص: باقات '+k+' فاضية — غالبًا اللصق اتقطع، انسخ الملف كله وحاول تاني';
   }
   return null;
 }
-const seedCatalog=JSON.parse(fs.readFileSync(path.join(__dirname,'catalog.seed.json'),'utf8'));
-try{db=JSON.parse(fs.readFileSync(DB_FILE,'utf8'));}catch(e){db=null;}
-if(!db||typeof db!=='object'){
-  db={catalog:seedCatalog,accounts:{},orders:[],redemptions:[],presence:{},activityTransactions:{}};
-  save();
-}else{
-  db.accounts=db.accounts||{};db.orders=db.orders||[];db.redemptions=db.redemptions||[];db.presence=db.presence||{};db.activityTransactions=db.activityTransactions||{};
-  // لو المحفوظ ناقص أو نسخة seed أعلى، نستخدم seed الكامل
-  if(catalogError(db.catalog)||(seedCatalog.version||0)>(db.catalog.version||0)){
-    db.catalog=seedCatalog;
-    console.log('Catalog restored from seed, version '+seedCatalog.version);
+// فحص كامل قبل نشر كتالوج من اللوحة: يرفض الشبه فارغ والأسعار غير الرقمية والحقول الناقصة.
+function catalogPublishError(c){
+  const basic=catalogBasicError(c);
+  if(basic)return basic;
+  if(hasDangerousKey(c))return 'الكتالوج فيه مفاتيح غير مسموحة';
+  const carrierKeys=Object.keys(c.carriers);
+  if(carrierKeys.length!==CARRIER_KEYS.length||carrierKeys.some(k=>!CARRIER_KEYS.includes(k)))
+    return 'الكتالوج لازم يحتوي الشركات الأربع فقط: '+CARRIER_KEYS.join(', ');
+  if(c.discountPercent!==undefined&&(typeof c.discountPercent!=='number'||!Number.isFinite(c.discountPercent)||c.discountPercent<0||c.discountPercent>100))
+    return 'discountPercent لازم يكون رقمًا بين 0 و100';
+  for(const field of ['announcement','note']){
+    if(c[field]!==undefined&&typeof c[field]!=='string')return field+' لازم يكون نصًا';
+  }
+  let total=0;
+  for(const k of CARRIER_KEYS){
+    const car=c.carriers[k];
+    if(typeof car.name!=='string'||!car.name.trim()||car.name.length>60)
+      return 'اسم شركة '+k+' ناقص أو غير صالح';
+    if(car.bundles.length<CATALOG_MIN_PER_CARRIER)
+      return 'باقات '+k+' قليلة جدًا ('+car.bundles.length+') — غالبًا اللصق اتقطع';
+    total+=car.bundles.length;
+    const seenNames=new Set();
+    for(const bun of car.bundles){
+      if(!isPlainObject(bun))return 'باقة غير صالحة في '+k;
+      if(typeof bun.name!=='string'||!bun.name.trim()||bun.name.length>200)
+        return 'اسم باقة ناقص أو طويل جدًا في '+k;
+      const nameKey=bun.name.trim();
+      if(seenNames.has(nameKey))return 'اسم باقة مكرر في '+k+': '+nameKey;
+      seenNames.add(nameKey);
+      if(typeof bun.price!=='number'||!Number.isFinite(bun.price)||bun.price<=0||bun.price>100000)
+        return 'سعر باقة «'+nameKey+'» في '+k+' لازم يكون رقمًا موجبًا';
+      for(const field of ['validity','details','section','activationCode','activationSteps']){
+        if(bun[field]!==undefined&&(typeof bun[field]!=='string'||bun[field].length>2000))
+          return 'حقل '+field+' في باقة «'+nameKey+'» لازم يكون نصًا';
+      }
+      if(bun.needsConfirmation!==undefined&&typeof bun.needsConfirmation!=='boolean')
+        return 'needsConfirmation في باقة «'+nameKey+'» لازم يكون true/false';
+    }
+    for(const field of ['offers','freeCodes']){
+      if(car[field]!==undefined&&!Array.isArray(car[field]))
+        return field+' في '+k+' لازم تكون قائمة';
+      if(Array.isArray(car[field])&&car[field].some(item=>!isPlainObject(item)&&typeof item!=='string'))
+        return field+' في '+k+' فيها عناصر غير صالحة';
+    }
+  }
+  if(total<CATALOG_MIN_TOTAL_BUNDLES)
+    return 'الكتالوج شبه فارغ: '+total+' باقة فقط (الحد الأدنى '+CATALOG_MIN_TOTAL_BUNDLES+') — غالبًا اللصق اتقطع';
+  return null;
+}
+function emptyCatalog(){
+  const carriers={};
+  for(const k of CARRIER_KEYS)carriers[k]={name:k,bundles:[],offers:[],freeCodes:[]};
+  return {version:0,carriers};
+}
+function freshDb(catalog){
+  return {catalog:catalog||emptyCatalog(),accounts:Object.create(null),orders:[],redemptions:[],
+    presence:{},activityTransactions:Object.create(null),idempotency:Object.create(null),
+    welcomeGiftDevices:Object.create(null),catalogBackup:null};
+}
+function tryLoadJsonFile(file){
+  try{
+    const raw=fs.readFileSync(file,'utf8');
+    const obj=JSON.parse(raw);
+    if(!isPlainObject(obj))return {error:new Error('not a JSON object')};
+    return {obj,raw};
+  }catch(e){
+    return {error:e,missing:e&&e.code==='ENOENT'};
   }
 }
+function quarantineFile(file,label){
+  try{
+    if(!fs.existsSync(file))return null;
+    const stamp=new Date().toISOString().replace(/[:.]/g,'-');
+    const dest=file+'.corrupt-'+stamp+'-'+crypto.randomBytes(3).toString('hex');
+    fs.renameSync(file,dest);
+    console.error('CRITICAL: corrupt '+label+' quarantined to '+dest+' (not overwritten, not deleted)');
+    return dest;
+  }catch(e){
+    console.error('CRITICAL: could not quarantine corrupt '+label+' '+file+':',e);
+    return null;
+  }
+}
+// تحميل البيانات: التالف لا يمسح السليم أبدًا.
+// main سليم -> نستخدمه. main تالف و.bak سليم -> نعزل التالف ونرجع من .bak.
+// الاتنين تالفين -> نعزل الاتنين بأسماء مؤرخة ونبدأ فاضيًا بتحذير صريح (الملفات محفوظة للاسترجاع اليدوي).
+let seedCatalog=null;
+try{
+  const parsedSeed=JSON.parse(fs.readFileSync(CATALOG_SEED_FILE,'utf8'));
+  if(!catalogBasicError(parsedSeed))seedCatalog=parsedSeed;
+  else console.error('WARNING: catalog seed invalid:',catalogBasicError(parsedSeed));
+}catch(e){console.error('WARNING: catalog seed unreadable ('+CATALOG_SEED_FILE+'):',e.message);}
+(function loadDb(){
+  const main=tryLoadJsonFile(DB_FILE);
+  if(main.obj){db=main.obj;return;}
+  const bak=tryLoadJsonFile(DB_BAK_FILE);
+  if(bak.obj){
+    if(!main.missing)quarantineFile(DB_FILE,'data file');
+    db=bak.obj;
+    storageStatus='recovered-from-backup';
+    console.error('CRITICAL: main data file '+(main.missing?'missing':'corrupt')+'; recovered from backup '+DB_BAK_FILE);
+    return;
+  }
+  if(main.missing&&bak.missing){db=freshDb(seedCatalog);return;}
+  // موجود لكن تالف (واحد أو الاتنين): عزل ثم بداية نظيفة، ولا كتابة فوق التالف نفسه.
+  quarantineFile(DB_FILE,'data file');
+  quarantineFile(DB_BAK_FILE,'backup data file');
+  db=freshDb(seedCatalog);
+  storageStatus='quarantined-corrupt-fresh';
+  console.error('CRITICAL: data file and backup both unreadable; quarantined and starting fresh. Restore manually from the .corrupt-* files if needed.');
+})();
+db.accounts=nullProtoMap(db.accounts);
+db.orders=Array.isArray(db.orders)?db.orders:[];
+db.redemptions=Array.isArray(db.redemptions)?db.redemptions:[];
+db.presence={};
+db.activityTransactions=nullProtoMap(db.activityTransactions);
+db.idempotency=nullProtoMap(db.idempotency);
+db.welcomeGiftDevices=nullProtoMap(db.welcomeGiftDevices);
+if(!isPlainObject(db.catalogBackup)||!isPlainObject(db.catalogBackup.catalog))db.catalogBackup=null;
+// لو المحفوظ ناقص أو نسخة seed أعلى، نستخدم seed الكامل
+if(catalogBasicError(db.catalog)){
+  if(seedCatalog){db.catalog=seedCatalog;console.log('Catalog restored from seed, version '+seedCatalog.version);}
+  else db.catalog=emptyCatalog();
+}else if(seedCatalog&&(seedCatalog.version||0)>(db.catalog.version||0)){
+  db.catalog=seedCatalog;
+  console.log('Catalog restored from seed, version '+seedCatalog.version);
+}
+// تنضيف سجلات idempotency القديمة (أكتر من 30 يوم) حتى لا تكبر بلا نهاية
+(function pruneIdempotency(){
+  const cutoff=Date.now()-30*24*60*60*1000;
+  for(const k of Object.keys(db.idempotency)){
+    const at=Date.parse(db.idempotency[k]&&db.idempotency[k].createdAt||'');
+    if(!Number.isFinite(at)||at<cutoff)delete db.idempotency[k];
+  }
+})();
 function cairoDay(d){return new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Cairo',year:'numeric',month:'2-digit',day:'2-digit'}).format(d||new Date());}
+function accountByRef(code){
+  const wanted=String(code||'').trim().toUpperCase();
+  if(!wanted)return null;
+  return Object.values(db.accounts).find(a=>String(a.refCode||'').toUpperCase()===wanted)||null;
+}
+// كود إحالة جديد: أطول وعشوائي (10 حروف من أبجدية واضحة بلا 0/O/1/I) مع فحص تصادم.
+// الأكواد القديمة القصيرة المخزنة تفضل شغالة لأن البحث دائمًا في الحسابات المخزنة.
+function newRefCode(){
+  const alphabet='ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  for(let attempt=0;attempt<50;attempt++){
+    const bytes=crypto.randomBytes(10);
+    let code='JO-';
+    for(const byte of bytes)code+=alphabet[byte%alphabet.length];
+    if(!accountByRef(code))return code;
+  }
+  return 'JO-'+crypto.randomBytes(8).toString('hex').toUpperCase();
+}
+function isVerified(acc){return !!(acc&&(acc.phoneVerified||acc.deviceVerified||acc.verified));}
 function ensureAccountFields(a){
   if(typeof a.coins!=='number'||!Number.isFinite(a.coins))a.coins=0;
   a.coins=Math.max(0,Math.floor(a.coins));
@@ -81,11 +300,10 @@ function ensureAccountFields(a){
   a.pendingCoins=Math.max(0,Math.floor(a.pendingCoins));
   if(typeof a.referrals!=='number')a.referrals=0;
   if(typeof a.phoneVerified!=='boolean')a.phoneVerified=false;
+  if(a.deviceVerified||a.verified)a.phoneVerified=true; // توحيد أسماء الإثبات القديمة
   if(typeof a.confirmedActivity!=='number')a.confirmedActivity=0;
   if(typeof a.dailyEarned!=='number')a.dailyEarned=0;
   if(!a.dailyEarnedDate)a.dailyEarnedDate=cairoDay();
-  // معرّف نشاط ثابت غير سري يربط callbacks بالحساب بدل إرسال رقم الهاتف للشبكات.
-  // الأمان من توقيع الشبكة، وليس من سرية هذا المعرّف. يُولّد مرة واحدة للحسابات القديمة والجديدة.
   if(!a.activityId||typeof a.activityId!=='string')a.activityId='JOACT-'+crypto.randomBytes(12).toString('hex');
   if(typeof a.coinDebt!=='number'||!Number.isFinite(a.coinDebt))a.coinDebt=0;
   a.coinDebt=Math.max(0,Math.floor(a.coinDebt));
@@ -96,20 +314,19 @@ function ensureAccountFields(a){
   a.wheelSpinsToday=Math.max(0,Math.floor(a.wheelSpinsToday));
   if(!a.wheelDate)a.wheelDate=cairoDay();
   if(!a.dailyGiftDate)a.dailyGiftDate='';
-  // موضع آخر هدية يومية داخل دورة 7 أيام (0 = لم يستلم بعد بالسلسلة الجديدة).
   if(typeof a.dailyGiftStreak!=='number'||!Number.isFinite(a.dailyGiftStreak))a.dailyGiftStreak=0;
   a.dailyGiftStreak=Math.max(0,Math.min(DAILY_GIFT_STREAK_REWARDS.length,Math.floor(a.dailyGiftStreak)));
+  if(!a.refCode||typeof a.refCode!=='string')a.refCode=newRefCode();
+  if(typeof a.deviceId!=='string')a.deviceId=a.deviceId?String(a.deviceId):'';
+  if(!a.welcomeGiftClaimedAt)a.welcomeGiftClaimedAt='';
   return a;
 }
-function accountByActivityId(id){return Object.values(db.accounts).find(a=>a.activityId===id);}
-// اليوم السابق لتاريخ YYYY-MM-DD بتقويم القاهرة (حساب تقويمي بحت على نص التاريخ).
+function accountByActivityId(id){return Object.values(db.accounts).find(a=>a.activityId===id)||null;}
 function previousDay(day){
   const t=Date.parse(String(day||'')+'T12:00:00Z');
   if(!Number.isFinite(t))return '';
   return new Date(t-24*60*60*1000).toISOString().slice(0,10);
 }
-// موضع هدية اليوم التالية في السلسلة: يكمل فقط لو آخر استلام كان أمس،
-// ويعيد من الأول بعد اليوم السابع أو لو فات يوم من غير استلام.
 function nextDailyGiftStreak(acc,today){
   if(acc.dailyGiftDate===previousDay(today)&&acc.dailyGiftStreak>=1&&acc.dailyGiftStreak<DAILY_GIFT_STREAK_REWARDS.length)
     return acc.dailyGiftStreak+1;
@@ -130,24 +347,82 @@ for(const a of Object.values(db.accounts)){
     a.referralPendingFriendCoins=REFERRAL_FRIEND_COINS;
     a.referralPendingOwnerCoins=REFERRAL_OWNER_COINS;
     a.pendingCoins+=REFERRAL_FRIEND_COINS;
-    const owner=Object.values(db.accounts).find(x=>x.refCode===a.referredBy);
+    const owner=accountByRef(a.referredBy);
     if(owner)owner.pendingCoins+=REFERRAL_OWNER_COINS;
     a.referralPendingRecorded=true;
   }
 }
 save();
-function send(res,code,obj){const b=JSON.stringify(obj);res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'Content-Type,Authorization,X-Activity-Secret','Access-Control-Allow-Methods':'GET,POST,PUT,OPTIONS'});res.end(b);}
-function body(req,limit){return new Promise(r=>{let d='',done=false;const max=limit||64*1024;const finish=v=>{if(!done){done=true;r(v);}};req.on('data',c=>{d+=c;if(d.length>max){finish({});req.destroy();}});req.on('end',()=>{try{finish(JSON.parse(d||'{}'))}catch(e){finish({})}});req.on('error',()=>finish({}));});}
-function safeEqual(a,b){const x=Buffer.from(String(a||'')),y=Buffer.from(String(b||''));return x.length===y.length&&x.length>0&&crypto.timingSafeEqual(x,y);}
-function isOwner(req){return !!OWNER_TOKEN&&safeEqual(req.headers.authorization||'','Bearer '+OWNER_TOKEN);}
-function onlineCount(){const now=Date.now();return Object.values(db.presence).filter(t=>now-t<70000).length;}
-function refCode(phone){return 'JO-'+crypto.createHash('sha256').update(phone).digest('hex').slice(0,6).toUpperCase();}
-function accountByRef(code){return Object.values(db.accounts).find(a=>a.refCode===code);}
-function referralsToday(ownerCode){
-  const today=cairoDay();
-  return Object.values(db.accounts).filter(a=>a.referredBy===ownerCode&&a.referralCreatedDate===today).length;
+// ---------- HTTP helpers ----------
+function corsHeaders(req){
+  const origin=req&&req.headers&&req.headers.origin;
+  if(!origin)return {};
+  let allowed=false;
+  if(origin==='null'||origin.startsWith('file://'))allowed=true; // WebView التطبيق
+  else if(CORS_ALLOWED_ORIGINS.includes(origin))allowed=true;
+  else{
+    try{
+      const u=new URL(origin);
+      if(u.host===String(req.headers.host||''))allowed=true; // نفس الأصل (لوحة المالك)
+      if(u.hostname==='localhost'||u.hostname==='127.0.0.1')allowed=true; // WebView محلي/تطوير
+    }catch(e){}
+  }
+  if(!allowed)return {'Vary':'Origin'};
+  return {'Access-Control-Allow-Origin':origin,'Vary':'Origin',
+    'Access-Control-Allow-Headers':'Content-Type,Authorization,X-Activity-Secret,X-Device-Id,Idempotency-Key',
+    'Access-Control-Allow-Methods':'GET,POST,PUT,OPTIONS','Access-Control-Max-Age':'600'};
 }
-// توحيد أرقام الموبايل المصرية حتى لا يصبح +20 أو المسافات أو الأرقام العربية حسابًا آخر.
+function securityHeaders(req){
+  return Object.assign({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
+    'Referrer-Policy':'no-referrer','X-Frame-Options':'DENY',
+    // HSTS: المتصفحات تتجاهله على HTTP وتطبقه على HTTPS (Railway ينهي TLS ويمرر الطلب).
+    'Strict-Transport-Security':'max-age=31536000; includeSubDomains'},corsHeaders(req));
+}
+function send(req,res,code,obj){
+  if(res.headersSent)return;
+  const b=JSON.stringify(obj);
+  res.writeHead(code,Object.assign({'Content-Type':'application/json; charset=utf-8'},securityHeaders(req)));
+  res.end(b);
+}
+function httpError(statusCode,message){
+  const e=new Error(message);e.statusCode=statusCode;return e;
+}
+// جسم الطلب: Buffers تتجمع وتتفك UTF-8 مرة واحدة، فلا تنكسر الحروف العربية على حدود الـchunks.
+// JSON تالف -> 400، وجسم أكبر من الحد -> 413 (لا صمت ولا كائن فاضي مضلل).
+function body(req,limit){
+  return new Promise((resolve,reject)=>{
+    const max=limit||64*1024;
+    const chunks=[];let total=0,tooLarge=false,settled=false;
+    const finish=(fn,value)=>{if(!settled){settled=true;fn(value);}};
+    req.on('data',chunk=>{
+      total+=chunk.length;
+      if(total>max){tooLarge=true;chunks.length=0;
+        if(total>max+10*1024*1024){finish(reject,httpError(413,'request body too large'));req.destroy();}
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end',()=>{
+      if(tooLarge)return finish(reject,httpError(413,'request body too large'));
+      const text=Buffer.concat(chunks).toString('utf8');
+      if(!text.trim())return finish(resolve,{});
+      let parsed;
+      try{parsed=JSON.parse(text);}catch(e){return finish(reject,httpError(400,'invalid json'));}
+      if(!isPlainObject(parsed))return finish(reject,httpError(400,'json object required'));
+      finish(resolve,parsed);
+    });
+    req.on('error',()=>finish(reject,httpError(400,'request body error')));
+    req.on('aborted',()=>finish(reject,httpError(400,'request aborted')));
+  });
+}
+// مقارنة آمنة زمنيًا: نهشّم الطرفين أولًا فتتساوى الأطوال دائمًا ولا يتسرب طول السر.
+function safeEqual(a,b){
+  const x=crypto.createHash('sha256').update(String(a||'')).digest();
+  const y=crypto.createHash('sha256').update(String(b||'')).digest();
+  return String(b||'').length>0&&crypto.timingSafeEqual(x,y);
+}
+function isOwner(req){return !!OWNER_TOKEN&&safeEqual(req.headers.authorization||'','Bearer '+OWNER_TOKEN);}
+// توحيد أرقام الموبايل المصرية: بادئات 010/011/012/015 فقط، و+20 والمسافات والأرقام العربية لا تصنع حسابًا آخر.
 function normalizePhone(value){
   let x=String(value||'').trim()
     .replace(/[٠-٩]/g,d=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
@@ -157,50 +432,127 @@ function normalizePhone(value){
   else if(x.startsWith('0020'))x='0'+x.slice(4);
   else if(/^20\d{10}$/.test(x))x='0'+x.slice(2);
   else if(/^1\d{9}$/.test(x))x='0'+x;
-  return /^01\d{9}$/.test(x)?x:'';
+  return /^01[0125]\d{8}$/.test(x)?x:'';
 }
+// بحث حساب آمن ضد تلوث prototype: لا بحث بمفتاح خام من العميل أبدًا (__proto__ إلخ)،
+// فقط رقم مصري موحّد مع فحص hasOwnProperty، أو مطابقة رقم الحساب المخزن.
 function findAccount(value){
-  const raw=String(value||'').trim();
-  if(db.accounts[raw])return db.accounts[raw];
-  const phone=normalizePhone(raw);
+  const phone=normalizePhone(value);
   if(!phone)return null;
+  if(Object.prototype.hasOwnProperty.call(db.accounts,phone))return db.accounts[phone];
   return Object.values(db.accounts).find(a=>normalizePhone(a.phone)===phone)||null;
+}
+function validDeviceId(value){
+  const deviceId=String(value||'').trim();
+  if(!deviceId||deviceId.length>128||DANGEROUS_KEYS.has(deviceId))return '';
+  return deviceId;
+}
+function referralStats(acc,statsMap){
+  if(statsMap){
+    const entry=statsMap.get(String(acc.refCode||'').toUpperCase())||{invited:0,pending:0};
+    return {invited:entry.invited,invitedCount:entry.invited,pending:entry.pending,pendingCount:entry.pending,
+      unlocked:acc.referrals||0,pendingCoins:acc.pendingCoins||0};
+  }
+  const invited=Object.values(db.accounts).filter(a=>String(a.referredBy||'').toUpperCase()===String(acc.refCode||'').toUpperCase());
+  const pending=invited.filter(a=>a.referralPending).length;
+  return {invited:invited.length,invitedCount:invited.length,pending,pendingCount:pending,
+    unlocked:acc.referrals||0,pendingCoins:acc.pendingCoins||0};
+}
+function buildReferralStatsMap(){
+  const map=new Map();
+  for(const a of Object.values(db.accounts)){
+    if(!a.referredBy)continue;
+    const key=String(a.referredBy).toUpperCase();
+    const entry=map.get(key)||{invited:0,pending:0};
+    entry.invited++;if(a.referralPending)entry.pending++;
+    map.set(key,entry);
+  }
+  return map;
 }
 function publicAccount(a){
   ensureAccountFields(a);
-  return {phone:a.phone,name:a.name||'',coins:a.coins,pendingCoins:a.pendingCoins,refCode:a.refCode,referrals:a.referrals,phoneVerified:a.phoneVerified,confirmedActivity:a.confirmedActivity,activityId:a.activityId,dailyEarned:a.dailyEarned,dailyEarnedDate:a.dailyEarnedDate,referralPending:!!a.referralPending,createdAt:a.createdAt||''};
+  const stats=referralStats(a);
+  return {phone:a.phone,name:a.name||'',coins:a.coins,pendingCoins:a.pendingCoins,refCode:a.refCode,
+    referrals:a.referrals,invitedCount:stats.invitedCount,pendingReferralCount:stats.pendingCount,
+    referralStats:stats,phoneVerified:isVerified(a),confirmedActivity:a.confirmedActivity,
+    activityId:a.activityId,dailyEarned:a.dailyEarned,dailyEarnedDate:a.dailyEarnedDate,
+    referralPending:!!a.referralPending,welcomeGiftClaimed:!!a.welcomeGiftClaimedAt,createdAt:a.createdAt||''};
 }
-function adminAccount(a){
+function adminAccount(a,statsMap){
   ensureAccountFields(a);
-  return {phone:a.phone,name:a.name||'',coins:a.coins,pendingCoins:a.pendingCoins,phoneVerified:a.phoneVerified,confirmedActivity:a.confirmedActivity,referrals:a.referrals,createdAt:a.createdAt||''};
+  const stats=referralStats(a,statsMap);
+  return {phone:a.phone,name:a.name||'',coins:a.coins,pendingCoins:a.pendingCoins,
+    phoneVerified:isVerified(a),confirmedActivity:a.confirmedActivity,referrals:a.referrals,
+    invitedCount:stats.invitedCount,pendingReferralCount:stats.pendingCount,
+    welcomeGiftClaimed:!!a.welcomeGiftClaimedAt,createdAt:a.createdAt||''};
 }
-// حدود محاولات بسيطة في الذاكرة: حماية توكن المالك والمسارات العامة من التخمين والإغراق.
-const rateBuckets=new Map();
+// ---------- حدود المحاولات ----------
+// آخر قيمة في X-Forwarded-For أضافها بروكسي Railway؛ الأولى يكتبها العميل ويمكن تزويرها.
 function clientIp(req){
-  // آخر عنوان في X-Forwarded-For هو الذي أضافه البروكسي الموثوق (Railway)؛
-  // أول عنوان يكتبه العميل نفسه فيمكن تزويره لتجاوز حدود المحاولات.
   const parts=String(req.headers['x-forwarded-for']||'').split(',');
-  const forwarded=parts[parts.length-1].trim();
-  return /^[0-9a-fA-F:.]{3,64}$/.test(forwarded)?forwarded:String(req.socket&&req.socket.remoteAddress||'unknown');
+  const forwarded=parts[parts.length-1].trim().replace(/^\[|\]$/g,'').split('%')[0];
+  const ipv4=/^\d{1,3}(\.\d{1,3}){3}$/.test(forwarded)&&forwarded.split('.').every(n=>Number(n)<=255);
+  const ipv6=/^[0-9a-fA-F:]{3,45}$/.test(forwarded)&&forwarded.includes(':');
+  if(ipv4||ipv6)return forwarded;
+  return String(req.socket&&req.socket.remoteAddress||'unknown');
 }
-function rateLimited(req,key,limit,windowMs){
-  const now=Date.now(),id=key+':'+clientIp(req);
-  let b=rateBuckets.get(id);
-  if(!b||now-b.start>=windowMs){b={start:now,count:0};rateBuckets.set(id,b);}
+const rateBuckets=new Map();
+let rateBucketsLastSweep=0;
+function rateLimitedKey(key,limit,windowMs){
+  const now=Date.now();
+  let b=rateBuckets.get(key);
+  if(!b||now-b.start>=windowMs){b={start:now,count:0,windowMs};rateBuckets.set(key,b);}
   b.count++;
-  if(rateBuckets.size>10000){for(const [k,v] of rateBuckets)if(now-v.start>=windowMs)rateBuckets.delete(k);}
+  if(rateBuckets.size>5000&&now-rateBucketsLastSweep>60000){
+    rateBucketsLastSweep=now;
+    for(const [k,v] of rateBuckets)if(now-v.start>=v.windowMs)rateBuckets.delete(k);
+  }
   return b.count>limit;
 }
-async function ownerAuthorized(req){
-  // التوكن الصحيح لا يُقفل بسبب محاولات خاطئة من نفس الشبكة؛ الفشل المتكرر يُبطأ فعليًا.
-  if(isOwner(req)){rateBuckets.delete('owner-auth:'+clientIp(req));return true;}
-  if(rateLimited(req,'owner-auth',10,15*60*1000))
-    await new Promise(r=>setTimeout(r,2000)); // إبطاء التخمين بعد 10 محاولات فاشلة
+function rateLimited(req,key,limit,windowMs){
+  return rateLimitedKey(key+':'+clientIp(req),limit,windowMs);
+}
+// قفل توكن المالك: عدّاد متزامن في الذاكرة (يُزاد قبل أي await فلا يلغيه التوازي)،
+// وقفل تصاعدي حقيقي بعد 5 فشل من نفس IP: 1د، 5د، 25د، ساعة كحد أقصى.
+const ownerAuthByIp=new Map();
+let ownerGlobalFails={start:0,count:0};
+async function requireOwner(req,res){
+  if(!OWNER_TOKEN){send(req,res,401,{error:'unauthorized'});return false;}
+  const ip=clientIp(req),now=Date.now();
+  let st=ownerAuthByIp.get(ip);
+  if(st&&st.lockUntil<=now&&now-st.lastFailAt>60*60*1000){ownerAuthByIp.delete(ip);st=null;}
+  if(st&&st.lockUntil>now){
+    const retryAfterSeconds=Math.ceil((st.lockUntil-now)/1000);
+    res.setHeader('Retry-After',String(retryAfterSeconds));
+    send(req,res,429,{error:'too many attempts, try later',retryAfterSeconds});
+    return false;
+  }
+  if(isOwner(req)){ownerAuthByIp.delete(ip);return true;}
+  // فشل: الزيادة متزامنة هنا قبل أي انتظار، فطلبات متوازية كثيرة تُعدّ كلها.
+  if(!st){st={fails:0,level:0,lockUntil:0,lastFailAt:0};ownerAuthByIp.set(ip,st);}
+  st.fails++;st.lastFailAt=now;
+  if(now-ownerGlobalFails.start>=15*60*1000)ownerGlobalFails={start:now,count:0};
+  ownerGlobalFails.count++;
+  if(ownerAuthByIp.size>5000){
+    for(const [k,v] of ownerAuthByIp)if(v.lockUntil<=now&&now-v.lastFailAt>60*60*1000)ownerAuthByIp.delete(k);
+  }
+  if(st.fails>=5){
+    st.level++;
+    const duration=Math.min(OWNER_LOCK_BASE_MS*Math.pow(5,st.level-1),60*60*1000);
+    st.lockUntil=now+duration;st.fails=0;
+    console.error('WARNING: owner auth locked for ip '+ip+' for '+Math.round(duration/1000)+'s after repeated failures');
+    const retryAfterSeconds=Math.ceil(duration/1000);
+    res.setHeader('Retry-After',String(retryAfterSeconds));
+    send(req,res,429,{error:'too many attempts, try later',retryAfterSeconds});
+    return false;
+  }
+  // إبطاء بسيط لكل فشل، وأقوى لو التخمين موزع على IPs كثيرة (بدون قفل عالمي يحبس المالك).
+  await new Promise(r=>setTimeout(r,ownerGlobalFails.count>200?2000:300));
+  send(req,res,401,{error:'unauthorized'});
   return false;
 }
-// منح كوينز صحيحة فقط داخل حد 100 يوميًا (بتوقيت القاهرة).
-// أي دين داخلي من reversal سابق يُسدّد أولًا من المنحة، فلا يصبح الرصيد سالبًا ولا تُمنح كوينز فوق الدين.
-// pendingCoins لا تُخصم إلا عند فتح الإحالة نفسها (fromReferralPending)، حتى لا يمحو نشاطٌ آخر كوينز الإحالة المعلقة من العرض.
+// ---------- الكوينز والإحالة ----------
+// منح كوينز صحيحة فقط داخل حد 100 يوميًا (بتوقيت القاهرة). دين reversal يُسدد أولًا.
 function creditWithinDailyCap(acc,amount,fromReferralPending){
   resetDailyCounters(acc);
   const requested=Math.max(0,Math.floor(Number(amount)||0));
@@ -214,14 +566,12 @@ function creditWithinDailyCap(acc,amount,fromReferralPending){
   return credited;
 }
 function dailyRoom(acc){resetDailyCounters(acc);return Math.max(0,DAILY_EARN_CAP-acc.dailyEarned);}
-// نشاط مؤكد فقط: يُستدعى بعد التحقق من توقيع الشبكة/سرّها وبعد إثبات الرقم، لا من العميل.
 function recordConfirmedActivity(acc,count){
   resetDailyCounters(acc);
   const n=Math.max(0,Math.floor(Number(count)||0));
   acc.confirmedActivity+=n;acc.activityToday+=n;
   return n;
 }
-// خصم reversal آمن: من الرصيد المتاح أولًا، والباقي دين داخلي يُخصم من منح مستقبلية. الرصيد لا ينزل تحت صفر.
 function debitForReversal(acc,amount){
   ensureAccountFields(acc);
   const requested=Math.max(0,Math.floor(Number(amount)||0));
@@ -231,10 +581,14 @@ function debitForReversal(acc,amount){
   acc.coinDebt+=toDebt;
   return {debited:fromBalance,debtAdded:toDebt};
 }
-// فتح الإحالة: فقط بعد إثبات الرقم + (نشاط مؤكد كفاية أو أول طلب مدفوع مؤكد). الباقي بسبب حد اليوم يفضل معلق.
+function referralsToday(ownerCode){
+  const today=cairoDay();
+  return Object.values(db.accounts).filter(a=>String(a.referredBy||'').toUpperCase()===String(ownerCode).toUpperCase()&&a.referralCreatedDate===today).length;
+}
+// فتح الإحالة: فقط بعد إثبات الرقم + (15 نشاطًا مؤكدًا أو أول طلب مدفوع مؤكد سعره>0 ورقمه رقم الصديق نفسه).
 function tryUnlockReferral(friend){
   if(!friend||!friend.referralPending||!friend.referredBy)return false;
-  const ready=!!friend.phoneVerified&&((friend.confirmedActivity||0)>=REFERRAL_ACTIVITY_REQUIRED||!!friend.referralPaidOrderConfirmed);
+  const ready=isVerified(friend)&&((friend.confirmedActivity||0)>=REFERRAL_ACTIVITY_REQUIRED||!!friend.referralPaidOrderConfirmed);
   if(!ready)return false;
   const owner=accountByRef(friend.referredBy);
   let changed=false;
@@ -261,7 +615,6 @@ function attachReferral(friend,owner){
   owner.pendingCoins+=REFERRAL_OWNER_COINS;
   delete friend.referralDeferredCode;
 }
-// لو الإحالة اتأجلت بسبب حد 10 يوميًا، تتحاول تاني في يوم جديد من غير تكرار
 function tryAttachDeferred(friend){
   if(!friend||friend.referredBy||!friend.referralDeferredCode)return false;
   const owner=accountByRef(friend.referralDeferredCode);
@@ -269,15 +622,119 @@ function tryAttachDeferred(friend){
   if(referralsToday(owner.refCode)>=REFERRAL_DAILY_LIMIT)return false;
   attachReferral(friend,owner);return true;
 }
+// إعادة حساب علم «أول طلب مدفوع مؤكد» بعد إلغاء طلب مؤكد: لو لا طلب مدفوع مؤكد آخر، يُسحب العلم
+// (الكوينز المفتوحة فعلًا لا تُسترد، لكن المعلقة لا تُفتح بسبب طلب أُلغي).
+function refreshPaidOrderFlag(acc){
+  if(!acc)return;
+  // طلب شحن كوينز لا يُحسب مدفوعًا إلا لو أكّده المالك وأُضيفت كوينزه فعلًا ولم يُلغَ بعدها.
+  const has=db.orders.some(o=>o.phone===acc.phone&&o.payWith==='cash'&&Number(o.price)>0&&(o.status==='confirmed'||o.status==='done')&&
+    (o.type!=='coin-topup'||(o.coinTopupCredited===true&&o.coinTopupReversed!==true)));
+  acc.referralPaidOrderConfirmed=has;
+}
+// طلب شحن كوينز مخزّن صالح فقط لو باقته من القائمة وسعره سعر السيرفر بالظبط ودفعه كاش.
+function validCoinTopupOrder(o){
+  return !!o&&o.type==='coin-topup'&&o.payWith==='cash'&&COIN_TOPUP_PACKS.includes(o.packCoins)&&
+    Number(o.price)===o.packCoins/20;
+}
 function escapeHtml(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
 function rawQuery(req){const i=String(req.url||'').indexOf('?');return i===-1?'':String(req.url).slice(i+1);}
 function isIntegerString(s){return /^-?\d+$/.test(String(s||'').trim());}
+// ---------- أكواد طلبات/استبدال أطول مع فحص تصادم ----------
+function newCode(prefix,existingIds){
+  for(let attempt=0;attempt<50;attempt++){
+    const code=prefix+crypto.randomBytes(6).toString('hex').toUpperCase(); // 12 خانة hex
+    if(!existingIds.has(code))return code;
+  }
+  return prefix+crypto.randomBytes(10).toString('hex').toUpperCase();
+}
+function newOrderId(){return newCode('MRJ-',new Set(db.orders.map(o=>o.id)));}
+function newRedemptionId(){return newCode('RDM-',new Set(db.redemptions.map(r=>r.id)));}
+// ---------- idempotency ----------
+function idempotencyKeyOf(req,b){
+  const raw=b.idempotencyKey!==undefined?b.idempotencyKey:(b.idempotency_key!==undefined?b.idempotency_key:req.headers['idempotency-key']);
+  if(raw===undefined||raw===null||raw==='')return '';
+  const key=String(raw).trim();
+  if(key.length<8||key.length>128)return null; // موجود لكن غير صالح
+  return key;
+}
+function idempotencyStoreKey(scope,key){
+  return crypto.createHash('sha256').update(scope+':'+key).digest('hex');
+}
+function idempotencyLookup(scope,key){
+  if(!key)return null;
+  const rec=db.idempotency[idempotencyStoreKey(scope,key)];
+  return isPlainObject(rec)?rec:null;
+}
+function idempotencyRecord(scope,key,type,refId,phone){
+  if(!key)return;
+  db.idempotency[idempotencyStoreKey(scope,key)]={type,refId,phone,createdAt:new Date().toISOString()};
+}
+// ---------- مطابقة الكتالوج للطلبات ----------
+function normalizeCarrierText(value){
+  return String(value||'').trim().toLowerCase()
+    .replace(/[إأآ]/g,'ا').replace(/ة/g,'ه').replace(/ى/g,'ي').replace(/[\s_-]+/g,'');
+}
+const CARRIER_ALIASES={
+  vodafone:'vodafone','فودافون':'vodafone',
+  etisalat:'etisalat','اتصالات':'etisalat',
+  orange:'orange','اورانج':'orange','أورانج':'orange',
+  we:'we','وي':'we','المصريه':'we','المصرية':'we'
+};
+function resolveCarrierKey(input){
+  const wanted=normalizeCarrierText(input);
+  if(!wanted)return null;
+  if(CARRIER_ALIASES[wanted])return CARRIER_ALIASES[wanted];
+  for(const k of CARRIER_KEYS){
+    const car=db.catalog.carriers&&db.catalog.carriers[k];
+    if(car&&normalizeCarrierText(car.name)===wanted)return k;
+  }
+  return null;
+}
+function findBundleInCarrier(carrierKey,bundleInput){
+  const car=db.catalog.carriers&&db.catalog.carriers[carrierKey];
+  if(!car||!Array.isArray(car.bundles))return null;
+  const wanted=String(bundleInput||'').trim();
+  if(!wanted)return null;
+  return car.bundles.find(bun=>String(bun.name||'').trim()===wanted||
+    (bun.id!==undefined&&String(bun.id)===wanted)||(bun.code!==undefined&&String(bun.code)===wanted))||null;
+}
+// التحقق من طلب (كاش أو كوينز) ضد كتالوج السيرفر: الباقة موجودة، الشركة صح، السعر من السيرفر.
+// الشركة اختيارية فقط لو اسم الباقة فريد في الكتالوج كله (توافق الشحن السريع)، ولو ذُكرت لازم تطابق.
+function lookupOrderBundle(b){
+  const bundleInput=b.bundle!==undefined?b.bundle:(b.bundleName!==undefined?b.bundleName:b.bundleId);
+  if(bundleInput===undefined||String(bundleInput).trim()==='')
+    return {error:'bundle required',status:400};
+  const carrierInput=b.carrier!==undefined?String(b.carrier).trim():'';
+  let carrierKey=carrierInput?resolveCarrierKey(carrierInput):null;
+  if(carrierInput&&!carrierKey)return {error:'unknown carrier',status:400};
+  let bundle=null;
+  if(carrierKey){
+    bundle=findBundleInCarrier(carrierKey,bundleInput);
+    if(!bundle)return {error:'unknown bundle',status:400};
+  }else{
+    const matches=[];
+    for(const k of CARRIER_KEYS){
+      const found=findBundleInCarrier(k,bundleInput);
+      if(found)matches.push({carrierKey:k,bundle:found});
+    }
+    if(!matches.length)return {error:'unknown bundle',status:400};
+    if(matches.length>1)return {error:'carrier required',status:400};
+    carrierKey=matches[0].carrierKey;bundle=matches[0].bundle;
+  }
+  if(bundle.needsConfirmation===true)
+    return {error:'الباقة دي محتاجة تأكيد الأول ومش متاحة للطلب دلوقتي',code:'bundle_needs_confirmation',status:400};
+  const price=Number(bundle.price);
+  if(!Number.isFinite(price)||price<=0)return {error:'unknown bundle',status:400};
+  const car=db.catalog.carriers[carrierKey];
+  return {carrierKey,carrierName:car.name||carrierKey,bundle,price};
+}
 // ---------- AdMob rewarded SSV ----------
 // صيغة الربط المطلوبة من التطبيق عند عرض الإعلان المكافئ:
 //   user_id     = account.activityId
 //   custom_data = account.activityId + ':' + account.deviceId
-// بذلك يرتبط callback بالحساب وبالجهاز المسجل، ولا يُقبل ادعاء من العميل وحده.
 let admobKeysCache={at:0,keys:{}};
+let admobKeysInFlight=null;
+let admobKeysLastFailAt=0;
 function fetchAdmobKeysFrom(url,redirectsLeft){
   return new Promise((resolve,reject)=>{
     const local=url.hostname==='127.0.0.1'||url.hostname==='localhost';
@@ -289,15 +746,14 @@ function fetchAdmobKeysFrom(url,redirectsLeft){
         let next;try{next=new URL(resp.headers.location,url);}catch(e){return reject(e);}
         const nextLocal=next.hostname==='127.0.0.1'||next.hostname==='localhost';
         if(next.protocol!=='https:'&&!(nextLocal&&next.protocol==='http:'))return reject(new Error('admob keys redirect must be https'));
-        // إعادة الجلب من عنوان التحويل مع الحفاظ على نفس قيود البروتوكول
         return resolve(fetchAdmobKeysFrom(next,redirectsLeft-1));
       }
-      let data='';
-      resp.on('data',c=>{data+=c;if(data.length>1024*1024)request.destroy(new Error('admob keys too large'));});
+      const chunks=[];let total=0;
+      resp.on('data',c=>{total+=c.length;if(total>1024*1024){request.destroy(new Error('admob keys too large'));return;}chunks.push(c);});
       resp.on('end',()=>{
         if(resp.statusCode!==200)return reject(new Error('admob keys HTTP '+resp.statusCode));
         try{
-          const parsed=JSON.parse(data);const keys={};
+          const parsed=JSON.parse(Buffer.concat(chunks).toString('utf8'));const keys={};
           for(const k of(parsed.keys||[])){
             if(k&&k.keyId!==undefined&&(k.pem||k.base64)){
               keys[String(k.keyId)]=k.pem||('-----BEGIN PUBLIC KEY-----\n'+String(k.base64).replace(/(.{64})/g,'$1\n')+'\n-----END PUBLIC KEY-----');
@@ -312,16 +768,33 @@ function fetchAdmobKeysFrom(url,redirectsLeft){
     request.on('error',reject);
   });
 }
+// كاش مفاتيح AdMob: أقل من 24 ساعة، طلب واحد متزامن فقط (in-flight)،
+// ومهلة/تهدئة بعد الفشل حتى لا تتحول callbacks كثيرة إلى إغراق لخادم المفاتيح.
 async function admobPublicKey(keyId){
-  const age=Date.now()-admobKeysCache.at;
-  if(age<12*60*60*1000&&admobKeysCache.keys[String(keyId)])return admobKeysCache.keys[String(keyId)]; // أقل من حد Google الأقصى 24 ساعة
-  if(age<5*60*1000&&admobKeysCache.at)return null; // مفتاح غير معروف: لا نعيد الجلب مع كل محاولة
-  let url;try{url=new URL(ADMOB_SSV_KEYS_URL);}catch(e){throw new Error('invalid ADMOB_SSV_KEYS_URL');}
-  const keys=await fetchAdmobKeysFrom(url,3);
-  return keys[String(keyId)]||null;
+  const now=Date.now(),age=now-admobKeysCache.at;
+  if(age<12*60*60*1000&&admobKeysCache.keys[String(keyId)])return admobKeysCache.keys[String(keyId)];
+  if(age<5*60*1000&&admobKeysCache.at&&!admobKeysCache.keys[String(keyId)])return null; // مفتاح غير معروف: لا إعادة جلب مع كل محاولة
+  if(now-admobKeysLastFailAt<60*1000){
+    if(admobKeysCache.keys[String(keyId)])return admobKeysCache.keys[String(keyId)]; // مفتاح مخزن عند تعذر الجلب
+    throw new Error('admob keys fetch cooling down');
+  }
+  if(!admobKeysInFlight){
+    let url;try{url=new URL(ADMOB_SSV_KEYS_URL);}catch(e){throw new Error('invalid ADMOB_SSV_KEYS_URL');}
+    admobKeysInFlight=fetchAdmobKeysFrom(url,3)
+      .catch(e=>{admobKeysLastFailAt=Date.now();throw e;})
+      .finally(()=>{admobKeysInFlight=null;});
+  }
+  try{
+    const keys=await admobKeysInFlight;
+    return keys[String(keyId)]||null;
+  }catch(e){
+    if(admobKeysCache.keys[String(keyId)]){
+      console.error('WARNING: admob keys fetch failed, using cached key:',e.message);
+      return admobKeysCache.keys[String(keyId)];
+    }
+    throw e;
+  }
 }
-// تحقق كامل قدر الإمكان بدون مكتبات: المحتوى الموقّع هو query string الخام قبل &signature= بالضبط،
-// وsignature وkey_id آخر معاملين بهذا الترتيب، والتوقيع ECDSA/SHA-256 بصيغة DER وترميز base64url.
 async function verifyAdmobSsv(req){
   const q=rawQuery(req);
   const marker='&signature=';
@@ -341,11 +814,11 @@ async function verifyAdmobSsv(req){
   const sigBytes=Buffer.from(signature.replace(/-/g,'+').replace(/_/g,'/'),'base64');
   const ok=crypto.verify('sha256',Buffer.from(signedContent,'utf8'),{key:pem,dsaEncoding:'der'},sigBytes);
   if(!ok)throw new Error('signature mismatch');
-  // القيم تُقرأ فقط من المحتوى الذي تم التحقق من توقيعه.
-  const params={};
+  const params=Object.create(null);
   for(const pair of signedContent.split('&')){
     const eq=pair.indexOf('=');if(eq===-1)continue;
     const name=decodeURIComponent(pair.slice(0,eq).replace(/\+/g,' '));
+    if(DANGEROUS_KEYS.has(name))throw new Error('dangerous parameter');
     if(Object.prototype.hasOwnProperty.call(params,name))throw new Error('duplicate parameter');
     params[name]=decodeURIComponent(pair.slice(eq+1).replace(/\+/g,' '));
   }
@@ -353,11 +826,6 @@ async function verifyAdmobSsv(req){
   return params;
 }
 // ---------- ayeT-Studios Offerwall S2S ----------
-// رابط callback الذي يُضبط في ayeT لاحقًا (أسماء المعاملات كما هي هنا):
-//   https://<server>/api/ayet/callback?external_identifier={external_identifier}&transaction_id={transaction_id}
-//     &callback_type={callback_type}&is_chargeback={is_chargeback}&currency_amount={currency_amount}
-//     &payout_usd={payout_usd}&adslot_id={adslot_id}&placement_identifier={placement_identifier}
-//     &currency_identifier={currency_identifier}&custom_1={custom_1}&is_sandbox={is_sandbox}
 // التطبيق يمرّر external_identifier=account.activityId، واختياريًا custom_1=deviceId.
 // التوقيع: header X-Ayetstudios-Security-Hash = HMAC-SHA256 بالمفتاح، على query بعد ترتيب الأسماء
 // بايت-بايت وإعادة ترميزها بقواعد PHP urlencode (مسافة +، و* و~ تُرمّز). نرفض الأسماء المكررة/غير المدعومة.
@@ -386,7 +854,7 @@ function verifyAyetCallback(req){
   if(!/^[0-9a-f]{64}$/.test(signature))return null;
   const q=rawQuery(req);
   if(!/^[\x21-\x7E]*$/.test(q))return null;
-  const pairs=new Map(),values={};
+  const pairs=new Map(),values=Object.create(null);
   for(const part of q.split('&')){
     if(part==='')continue;
     const eq=part.indexOf('=');
@@ -400,97 +868,285 @@ function verifyAyetCallback(req){
   const expected=crypto.createHmac('sha256',AYET_API_KEY).update(canonical).digest();
   return crypto.timingSafeEqual(expected,Buffer.from(signature,'hex'))?values:null;
 }
+// سجلات المعاملات: المؤكدة/المعكوسة نهائية (تكرارها duplicate)، أما المرفوضة لسبب قابل للتصحيح
+// (رقم غير مُثبت، حساب/جهاز غير مطابق وقتها، إعداد placement) فلا تُحرق: إعادة إرسالها بعد التصحيح
+// تُعالج من جديد مرة واحدة وتنجح، وبعد نجاحها تصبح نهائية.
+function txIsTerminal(rec){
+  return !!rec&&['confirmed','reversed','partially_reversed'].includes(rec.status);
+}
+function recordTx(txKey,fields){
+  const previous=db.activityTransactions[txKey];
+  const attempts=(previous&&Number(previous.attempts)||0)+1;
+  db.activityTransactions[txKey]=Object.assign({},fields,{attempts,at:new Date().toISOString()});
+  return db.activityTransactions[txKey];
+}
+// ---------- السيرفر ----------
 const server=http.createServer(async(req,res)=>{
-  const u=new URL(req.url,'http://x');const p=u.pathname;
-  if(req.method==='OPTIONS')return send(res,200,{});
   try{
-    if(p==='/api/health')return send(res,200,{ok:true,app:'JO Data',online:onlineCount(),admobAppId:ADMOB_APP_ID,admobRewardedAdUnitId:ADMOB_REWARDED_AD_UNIT_ID,admobSsvEnabled:ADMOB_SSV_ENABLED,ayetCallbackEnabled:AYET_CALLBACK_ENABLED,dailyGiftConfigured:true,dailyGiftStreakRewards:DAILY_GIFT_STREAK_REWARDS,wheelMaxSpinsPerDay:WHEEL_MAX_SPINS_PER_DAY,wheelActivityPerSpin:WHEEL_ACTIVITY_PER_SPIN,wheelPrizeCoins:WHEEL_PRIZE_COINS});
-    // الكتالوج: باقات + عروض + أكواد — قابل للتحديث من لوحة المالك
-    if(p==='/api/catalog'&&req.method==='GET'){const since=+u.searchParams.get('since')||0;if(since>=(db.catalog.version||0))return send(res,200,{version:db.catalog.version,unchanged:true});return send(res,200,db.catalog);}
-    if(p==='/api/catalog'&&req.method==='PUT'){if(!(await ownerAuthorized(req)))return send(res,401,{error:'unauthorized'});
-      const b=await body(req,5*1024*1024);const err=catalogError(b);if(err)return send(res,400,{error:err});
-      b.version=(db.catalog.version||0)+1;b.updatedAt=new Date().toISOString();db.catalog=b;save();return send(res,200,{ok:true,version:b.version});}
-    // المتصلون الآن
-    if(p==='/api/presence'&&req.method==='POST'){if(rateLimited(req,'presence',600,60*1000))return send(res,429,{error:'too many requests'});const b=await body(req);const deviceId=String(b.deviceId||'').trim().slice(0,128);const now=Date.now();for(const k of Object.keys(db.presence))if(now-db.presence[k]>=70000)delete db.presence[k];if(deviceId&&Object.keys(db.presence).length<10000)db.presence[deviceId]=now;return send(res,200,{online:onlineCount()});}
-    if(p==='/api/presence')return send(res,200,{online:onlineCount()});
+    if(!req.url||req.url.length>16384)return send(req,res,414,{error:'uri too long'});
+    let u;
+    try{u=new URL(req.url,'http://x');}
+    catch(e){return send(req,res,400,{error:'invalid url'});}
+    const p=u.pathname;
+    if(req.method==='OPTIONS')return send(req,res,200,{});
+    if(p==='/api/health')return send(req,res,200,{ok:true,app:'JO Data',online:onlineCount(),storage:storageStatus,catalogVersion:db.catalog.version||0,admobAppId:ADMOB_APP_ID,admobRewardedAdUnitId:ADMOB_REWARDED_AD_UNIT_ID,admobSsvEnabled:ADMOB_SSV_ENABLED,ayetCallbackEnabled:AYET_CALLBACK_ENABLED,dailyGiftConfigured:true,dailyGiftStreakRewards:DAILY_GIFT_STREAK_REWARDS,wheelMaxSpinsPerDay:WHEEL_MAX_SPINS_PER_DAY,wheelActivityPerSpin:WHEEL_ACTIVITY_PER_SPIN,wheelPrizeCoins:WHEEL_PRIZE_COINS});
+    // الكتالوج: باقات + عروض + أكواد — قابل للتحديث من لوحة المالك مع نسخة احتياطية وإمكانية رجوع
+    if(p==='/api/catalog'&&req.method==='GET'){
+      const since=Number(u.searchParams.get('since'))||0;
+      if(since>0&&since>=(db.catalog.version||0))return send(req,res,200,{version:db.catalog.version,unchanged:true});
+      return send(req,res,200,db.catalog);
+    }
+    if(p==='/api/catalog'&&req.method==='PUT'){
+      if(!(await requireOwner(req,res)))return;
+      const b=await body(req,5*1024*1024);
+      const err=catalogPublishError(b);
+      if(err)return send(req,res,400,{error:err});
+      // نسخة احتياطية من الكتالوج الحالي قبل الاستبدال (للرجوع من /api/catalog/restore)
+      db.catalogBackup={catalog:JSON.parse(JSON.stringify(db.catalog)),version:db.catalog.version||0,savedAt:new Date().toISOString()};
+      b.version=(db.catalog.version||0)+1;
+      b.updatedAt=new Date().toISOString();
+      db.catalog=b;save();
+      return send(req,res,200,{ok:true,version:b.version});
+    }
+    if((p==='/api/catalog/restore'||p==='/api/owner/catalog/restore')&&req.method==='POST'){
+      if(!(await requireOwner(req,res)))return;
+      await body(req);
+      if(!db.catalogBackup||catalogBasicError(db.catalogBackup.catalog))
+        return send(req,res,404,{error:'no catalog backup'});
+      const backupCatalog=db.catalogBackup.catalog;
+      const restoredFromVersion=db.catalogBackup.version||backupCatalog.version||0;
+      // تبديل: الحالي يصبح هو النسخة الاحتياطية، فالرجوع نفسه قابل للتراجع عنه.
+      db.catalogBackup={catalog:JSON.parse(JSON.stringify(db.catalog)),version:db.catalog.version||0,savedAt:new Date().toISOString()};
+      backupCatalog.version=(db.catalogBackup.version||0)+1;
+      backupCatalog.updatedAt=new Date().toISOString();
+      db.catalog=backupCatalog;save();
+      return send(req,res,200,{ok:true,version:db.catalog.version,restoredFromVersion});
+    }
+    // المتصلون الآن: انتهاء صلاحية وحد أقصى لكل IP وللإجمالي، فلا يتضخم بلا نهاية.
+    if(p==='/api/presence'&&req.method==='POST'){
+      if(rateLimited(req,'presence',600,60*1000))return send(req,res,429,{error:'too many requests'});
+      const b=await body(req);
+      const deviceId=validDeviceId(b.deviceId);
+      const now=prunePresence();
+      if(deviceId){
+        const key=crypto.createHash('sha256').update(deviceId).digest('hex');
+        const ip=clientIp(req);
+        if(presenceByDevice.has(key)){
+          presenceByDevice.set(key,{ip,at:now});
+        }else if(presenceByDevice.size<PRESENCE_MAX_TOTAL){
+          let perIp=0;
+          for(const v of presenceByDevice.values())if(v.ip===ip)perIp++;
+          if(perIp<PRESENCE_MAX_PER_IP)presenceByDevice.set(key,{ip,at:now});
+        }
+      }
+      return send(req,res,200,{online:onlineCount()});
+    }
+    if(p==='/api/presence')return send(req,res,200,{online:onlineCount()});
     // الحسابات والإحالات المحمية: 5 لصاحب الرابط و3 للصديق تظهر معلقة فورًا وغير قابلة للاستخدام
-    if(p==='/api/accounts'&&req.method==='POST'){if(rateLimited(req,'register',60,60*60*1000))return send(res,429,{error:'too many requests'});const b=await body(req);
-      const phone=normalizePhone(b.phone),deviceId=String(b.deviceId||'').trim().slice(0,128);
-      if(!phone)return send(res,400,{error:'invalid egyptian mobile number'});
-      if(!deviceId)return send(res,400,{error:'deviceId required'});
+    if(p==='/api/accounts'&&req.method==='POST'){
+      if(rateLimited(req,'register',120,60*60*1000))return send(req,res,429,{error:'too many requests'});
+      const b=await body(req);
+      const phone=normalizePhone(b.phone),deviceId=validDeviceId(b.deviceId);
+      if(!phone)return send(req,res,400,{error:'invalid egyptian mobile number'});
+      if(!deviceId)return send(req,res,400,{error:'deviceId required'});
+      if(rateLimitedKey('register-phone:'+phone,30,60*60*1000))return send(req,res,429,{error:'too many requests'});
       const existing=findAccount(phone);
       if(existing){
-        if(existing.deviceId!==deviceId)return send(res,409,{error:'account already registered on another device'});
-        const a=ensureAccountFields(existing);if(tryAttachDeferred(a)||tryUnlockReferral(a))save();return send(res,200,{account:publicAccount(a),existing:true});
+        if(existing.deviceId!==deviceId)return send(req,res,409,{error:'account already registered on another device'});
+        const a=ensureAccountFields(existing);
+        if(tryAttachDeferred(a)||tryUnlockReferral(a))save();
+        return send(req,res,200,{account:publicAccount(a),existing:true});
       }
-      if(Object.values(db.accounts).some(a=>a.deviceId===deviceId))return send(res,409,{error:'device already registered'});
-      const acc=ensureAccountFields({phone,deviceId,name:String(b.name||'').trim().slice(0,80),coins:0,pendingCoins:0,refCode:refCode(phone),referrals:0,phoneVerified:false,confirmedActivity:0,createdAt:new Date().toISOString()});
+      if(Object.values(db.accounts).some(a=>a.deviceId===deviceId))return send(req,res,409,{error:'device already registered'});
+      const acc=ensureAccountFields({phone,deviceId,name:String(b.name||'').trim().slice(0,80),coins:0,pendingCoins:0,refCode:newRefCode(),referrals:0,phoneVerified:false,confirmedActivity:0,createdAt:new Date().toISOString()});
       let referralStatus='none';
       const code=String(b.ref||'').trim().toUpperCase();
       if(code){
         const owner=accountByRef(code);
-        if(!owner||code===acc.refCode||owner.phone===phone||owner.deviceId===deviceId)referralStatus='invalid';
+        if(!owner||code===acc.refCode.toUpperCase()||owner.phone===phone||owner.deviceId===deviceId)referralStatus='invalid';
         else if(referralsToday(owner.refCode)>=REFERRAL_DAILY_LIMIT){acc.referralDeferredCode=code;referralStatus='daily_limit_deferred';}
         else{attachReferral(acc,owner);referralStatus='pending';}
       }
-      db.accounts[phone]=acc;save();return send(res,201,{account:publicAccount(acc),referralStatus});}
-    if(p==='/api/accounts'&&req.method==='GET'){if(!(await ownerAuthorized(req)))return send(res,401,{error:'unauthorized'});return send(res,200,{accounts:Object.values(db.accounts).map(adminAccount)});}
-    if(p==='/api/account'&&req.method==='GET'){if(rateLimited(req,'account',120,60*60*1000))return send(res,429,{error:'too many requests'});const a=findAccount(u.searchParams.get('phone'));
+      db.accounts[phone]=acc;save();
+      return send(req,res,201,{account:publicAccount(acc),referralStatus});
+    }
+    if(p==='/api/accounts'&&req.method==='GET'){
+      if(!(await requireOwner(req,res)))return;
+      const statsMap=buildReferralStatsMap();
+      return send(req,res,200,{accounts:Object.values(db.accounts).map(a=>adminAccount(a,statsMap))});
+    }
+    if(p==='/api/account'&&req.method==='GET'){
+      const phoneParam=u.searchParams.get('phone')||'';
+      if(rateLimited(req,'account',600,60*60*1000)||rateLimitedKey('account-phone:'+normalizePhone(phoneParam)+':'+clientIp(req),120,60*60*1000))
+        return send(req,res,429,{error:'too many requests'});
+      const a=findAccount(phoneParam);
       const deviceId=String(u.searchParams.get('deviceId')||req.headers['x-device-id']||'').trim();
-      if(!a||!deviceId||a.deviceId!==deviceId)return send(res,404,{error:'not found'});
-      ensureAccountFields(a);if(tryAttachDeferred(a)||tryUnlockReferral(a))save();
-      return send(res,200,{account:publicAccount(a)});}
+      // رد موحّد: لا يُكشف من الرقم وحده هل الحساب مسجل
+      if(!a||!deviceId||a.deviceId!==deviceId)return send(req,res,404,{error:'not found'});
+      ensureAccountFields(a);
+      if(tryAttachDeferred(a)||tryUnlockReferral(a))save();
+      return send(req,res,200,{account:publicAccount(a)});
+    }
     // إثبات الرقم: اعتماد المالك حاليًا فقط (لا يُضبط تلقائيًا من العميل)
     const vm=p.match(/^\/api\/accounts\/([^/]+)\/verify$/);
-    if(vm&&req.method==='POST'){if(!(await ownerAuthorized(req)))return send(res,401,{error:'unauthorized'});
-      const a=findAccount(decodeURIComponent(vm[1]));if(!a)return send(res,404,{error:'not found'});
-      ensureAccountFields(a);const alreadyVerified=!!a.phoneVerified;a.phoneVerified=true;if(!alreadyVerified)a.verifiedAt=new Date().toISOString();tryUnlockReferral(a);save();
-      return send(res,200,{ok:true,alreadyVerified,account:adminAccount(a)});}
+    if(vm&&req.method==='POST'){
+      if(!(await requireOwner(req,res)))return;
+      await body(req);
+      let phonePart;
+      try{phonePart=decodeURIComponent(vm[1]);}catch(e){return send(req,res,400,{error:'invalid phone'});}
+      const a=findAccount(phonePart);
+      if(!a)return send(req,res,404,{error:'not found'});
+      ensureAccountFields(a);
+      const alreadyVerified=isVerified(a);
+      a.phoneVerified=true;
+      if(!alreadyVerified)a.verifiedAt=new Date().toISOString();
+      tryUnlockReferral(a);save();
+      return send(req,res,200,{ok:true,alreadyVerified,account:adminAccount(a)});
+    }
+    // إعادة ربط جهاز/استرجاع رقم محجوز: للمالك فقط.
+    // ربط: {phone, deviceId} أو {phone, deviceId, newDeviceId} (newDeviceId هو الجديد).
+    // فك ربط: {phone} فقط (أو deviceId/newDeviceId فارغين): الجهاز يصبح فارغًا، ويُلغى إثبات الرقم
+    // حتى يعيد المالك إثباته بعد الربط الجديد، فلا يستخدم الحساب المفكوك كوينز/مكافآت في المنتصف.
+    if((p==='/api/owner/rebind-device'||p==='/api/owner/rebind')&&req.method==='POST'){
+      if(!(await requireOwner(req,res)))return;
+      const b=await body(req);
+      const phone=normalizePhone(b.phone);
+      if(!phone)return send(req,res,400,{error:'invalid egyptian mobile number'});
+      const candidate=b.newDeviceId!==undefined?b.newDeviceId:b.deviceId;
+      const unbind=candidate===undefined||candidate===null||(typeof candidate==='string'&&candidate.trim()==='');
+      if(!unbind&&typeof candidate!=='string')
+        return send(req,res,400,{error:'deviceId required'});
+      const newDeviceId=unbind?'':validDeviceId(candidate);
+      if(!unbind&&!newDeviceId)return send(req,res,400,{error:'deviceId required'});
+      const acc=findAccount(phone);
+      if(!acc)return send(req,res,404,{error:'not found'});
+      ensureAccountFields(acc);
+      if(unbind){
+        if(acc.deviceId){
+          acc.previousDeviceId=acc.deviceId;
+          acc.deviceId='';
+          acc.deviceUnboundAt=new Date().toISOString();
+        }else if(!acc.deviceUnboundAt){
+          acc.deviceUnboundAt=new Date().toISOString();
+        }
+        // إلغاء كل صور الإثبات القديمة أيضًا، وإلا أعادها ensureAccountFields من deviceVerified/verified.
+        acc.phoneVerified=false;acc.deviceVerified=false;acc.verified=false;
+        acc.verifiedAt='';acc.phoneVerifiedRevokedAt=new Date().toISOString();
+        save();
+        return send(req,res,200,{ok:true,unbound:true,phone:acc.phone,deviceId:'',
+          previousDeviceId:acc.previousDeviceId||'',deviceUnboundAt:acc.deviceUnboundAt,
+          phoneVerified:false,account:adminAccount(acc)});
+      }
+      const other=Object.values(db.accounts).find(a=>a!==acc&&a.deviceId===newDeviceId);
+      if(other&&b.force!==true)return send(req,res,409,{error:'device already registered to another account'});
+      if(other){
+        ensureAccountFields(other);
+        other.previousDeviceId=other.deviceId;other.deviceId='';
+        other.deviceUnboundAt=new Date().toISOString();
+        other.phoneVerified=false;other.deviceVerified=false;other.verified=false;
+        other.verifiedAt='';other.phoneVerifiedRevokedAt=new Date().toISOString();
+      }
+      // بعد فك ربط سابق deviceId فارغ: نحتفظ بـpreviousDeviceId المسجل بدل مسحه.
+      acc.previousDeviceId=acc.deviceId||acc.previousDeviceId||'';
+      acc.deviceId=newDeviceId;
+      acc.deviceReboundAt=new Date().toISOString();
+      save();
+      return send(req,res,200,{ok:true,phone:acc.phone,deviceId:newDeviceId,account:adminAccount(acc)});
+    }
+    // هدية ترحيبية: 5 كوينز مرة واحدة للحساب/الجهاز داخل سقف 100/يوم.
+    // لو سقف اليوم لا يكفيها كاملة لا تُستهلك، وتُطلب في يوم آخر.
+    if(p==='/api/welcome-gift'&&req.method==='POST'){
+      const b=await body(req);
+      const phone=normalizePhone(b.phone);
+      if(rateLimited(req,'welcome-gift',600,60*60*1000)||rateLimitedKey('welcome-gift-phone:'+phone+':'+clientIp(req),60,60*60*1000))
+        return send(req,res,429,{error:'too many requests'});
+      const acc=findAccount(phone);
+      const deviceId=validDeviceId(b.deviceId);
+      if(!acc||!deviceId||acc.deviceId!==deviceId)return send(req,res,404,{ok:false,error:'account not found'});
+      ensureAccountFields(acc);
+      const deviceKey=crypto.createHash('sha256').update(deviceId).digest('hex');
+      if(acc.welcomeGiftClaimedAt||db.welcomeGiftDevices[deviceKey])
+        return send(req,res,409,{ok:false,error:'الهدية الترحيبية اتاخدت قبل كده',code:'welcome_gift_already_claimed',balance:acc.coins});
+      if(dailyRoom(acc)<WELCOME_GIFT_COINS)
+        return send(req,res,409,{ok:false,error:'وصلت لحد الكسب اليومي، جرّب الهدية الترحيبية بكرة',code:'daily_cap_reached',balance:acc.coins});
+      const credited=creditWithinDailyCap(acc,WELCOME_GIFT_COINS,false);
+      acc.welcomeGiftClaimedAt=new Date().toISOString();
+      db.welcomeGiftDevices[deviceKey]={phone:acc.phone,claimedAt:acc.welcomeGiftClaimedAt};
+      save();
+      return send(req,res,200,{ok:true,coins:WELCOME_GIFT_COINS,creditedCoins:credited,balance:acc.coins,account:publicAccount(acc)});
+    }
+    // تتبع طلب: الحالة فقط لو الرقم يطابق صاحب الطلب، وإلا 404 موحّد لا يكشف شيئًا.
+    if(p==='/api/track'&&req.method==='GET'){
+      const code=String(u.searchParams.get('code')||'').trim();
+      const phone=normalizePhone(u.searchParams.get('phone')||'');
+      if(rateLimited(req,'track',600,60*60*1000)||rateLimitedKey('track-code:'+code+':'+clientIp(req),60,60*60*1000))
+        return send(req,res,429,{error:'too many requests'});
+      const order=code?db.orders.find(o=>String(o.id).toUpperCase()===code.toUpperCase()):null;
+      if(!order||!phone||normalizePhone(order.phone)!==phone)
+        return send(req,res,404,{error:'not found'});
+      return send(req,res,200,{ok:true,order:{id:order.id,status:order.status,phone:order.phone,
+        carrier:order.carrier,carrierKey:order.carrierKey||'',bundle:order.bundle,price:order.price,
+        payWith:order.payWith,coinsHeld:order.coinsHeld||0,createdAt:order.createdAt,updatedAt:order.updatedAt||order.createdAt}});
+    }
     // نشاط حقيقي مؤكد: callback من شبكة إعلانات/مهام بسرّ خادمي فقط. لو السر غير مضبوط فالمسار غير مفعّل.
     if(p==='/api/activity/callback'&&req.method==='POST'){
-      if(!ACTIVITY_CALLBACK_SECRET)return send(res,501,{error:'activity callback not linked yet'});
-      if(!safeEqual(req.headers['x-activity-secret']||'',ACTIVITY_CALLBACK_SECRET))return send(res,401,{error:'unauthorized'});
-      const b=await body(req);const a=findAccount(b.phone);
+      if(!ACTIVITY_CALLBACK_SECRET)return send(req,res,501,{error:'activity callback not linked yet'});
+      if(!safeEqual(req.headers['x-activity-secret']||'',ACTIVITY_CALLBACK_SECRET))return send(req,res,401,{error:'unauthorized'});
+      const b=await body(req);
+      const a=findAccount(b.phone);
       const tx=String(b.transactionId||'').trim().slice(0,160);
-      if(!a||!tx)return send(res,400,{error:'phone and transactionId required'});
-      const txKey='activity:'+tx;if(db.activityTransactions[txKey])return send(res,200,{ok:true,duplicate:true,account:publicAccount(a)});
+      if(!tx)return send(req,res,400,{error:'transactionId required'});
+      const txKey='activity:'+tx;
+      const existing=db.activityTransactions[txKey];
+      if(txIsTerminal(existing))
+        return send(req,res,200,{ok:true,duplicate:true,account:a?publicAccount(a):undefined});
+      if(!a){
+        recordTx(txKey,{source:'activity',transactionId:tx,status:'rejected_unknown_account',phone:String(b.phone||'')});
+        save();
+        return send(req,res,200,{ok:true,credited:false,reason:'unknown_account'});
+      }
       ensureAccountFields(a);
-      // قبل إثبات الرقم لا يُحتسب نشاط ولا تُفتح إحالة، وتُسجّل المعاملة حتى لا تُعاد بعد الإثبات.
-      if(!a.phoneVerified){
-        db.activityTransactions[txKey]={phone:a.phone,count:0,type:String(b.type||'activity'),status:'rejected_phone_not_verified',at:new Date().toISOString()};
-        save();return send(res,200,{ok:true,credited:false,reason:'phone_not_verified',account:publicAccount(a)});
+      // قبل إثبات الرقم لا يُحتسب نشاط ولا تُفتح إحالة، لكن المعاملة لا تُحرق:
+      // إعادة إرسالها بعد الإثبات تنجح مرة واحدة.
+      if(!isVerified(a)){
+        recordTx(txKey,{source:'activity',transactionId:tx,phone:a.phone,count:0,type:String(b.type||'activity'),status:'rejected_phone_not_verified'});
+        save();
+        return send(req,res,200,{ok:true,credited:false,reason:'phone_not_verified',account:publicAccount(a)});
       }
       const count=Math.max(1,Math.min(100,parseInt(b.count,10)||1));
       recordConfirmedActivity(a,count);
-      db.activityTransactions[txKey]={phone:a.phone,count,type:String(b.type||'activity'),status:'confirmed',at:new Date().toISOString()};
-      tryUnlockReferral(a);save();return send(res,200,{ok:true,account:publicAccount(a)});}
+      recordTx(txKey,{source:'activity',transactionId:tx,phone:a.phone,count,type:String(b.type||'activity'),status:'confirmed'});
+      tryUnlockReferral(a);save();
+      return send(req,res,200,{ok:true,account:publicAccount(a)});
+    }
     // AdMob rewarded SSV: GET من Google فقط بعد تفعيل صريح. لا كوينز من العميل، ولا قبل إثبات الرقم.
     if(p==='/api/admob/ssv'&&req.method==='GET'){
-      if(!ADMOB_SSV_ENABLED)return send(res,503,{ok:false,error:'admob ssv not enabled'});
+      if(!ADMOB_SSV_ENABLED)return send(req,res,503,{ok:false,error:'admob ssv not enabled'});
+      if(rateLimited(req,'admob-ssv',300,60*1000))return send(req,res,429,{ok:false,error:'too many requests'});
       let params;
       try{params=await verifyAdmobSsv(req);}
-      catch(e){return send(res,403,{ok:false,error:'invalid ssv callback'});}
+      catch(e){return send(req,res,403,{ok:false,error:'invalid ssv callback'});}
       const tx=String(params.transaction_id||'').trim();
-      if(!tx)return send(res,400,{ok:false,error:'transaction_id required'});
+      if(!tx)return send(req,res,400,{ok:false,error:'transaction_id required'});
       const txKey='admob:'+tx;
-      if(db.activityTransactions[txKey])return send(res,200,{ok:true,duplicate:true});
-      const record=(status,extra)=>{db.activityTransactions[txKey]=Object.assign({source:'admob',transactionId:tx,status,at:new Date().toISOString()},extra||{});save();};
+      if(txIsTerminal(db.activityTransactions[txKey]))return send(req,res,200,{ok:true,duplicate:true});
+      const record=(status,extra)=>{recordTx(txKey,Object.assign({source:'admob',transactionId:tx,status},extra||{}));save();};
       if(String(params.ad_unit||'')!==ADMOB_REWARDED_AD_UNIT_ID&&String(params.ad_unit||'')!==ADMOB_REWARDED_AD_UNIT_NUMERIC_ID){
         record('rejected_ad_unit',{adUnit:String(params.ad_unit||'')});
-        return send(res,200,{ok:true,credited:false,reason:'ad_unit_mismatch'});
+        return send(req,res,200,{ok:true,credited:false,reason:'ad_unit_mismatch'});
       }
       if(ADMOB_REWARD_ITEM&&String(params.reward_item||'')!==ADMOB_REWARD_ITEM){
         record('rejected_reward_item',{rewardItem:String(params.reward_item||'')});
-        return send(res,200,{ok:true,credited:false,reason:'reward_item_mismatch'});
+        return send(req,res,200,{ok:true,credited:false,reason:'reward_item_mismatch'});
       }
       const ts=Number(params.timestamp);
       if(!Number.isFinite(ts)||ts>Date.now()+5*60*1000||ts<Date.now()-ADMOB_SSV_MAX_AGE_MS){
         record('rejected_timestamp',{timestamp:String(params.timestamp||'')});
-        return send(res,200,{ok:true,credited:false,reason:'timestamp_out_of_range'});
+        return send(req,res,200,{ok:true,credited:false,reason:'timestamp_out_of_range'});
       }
       if(!isIntegerString(params.reward_amount)||Number(params.reward_amount)<=0){
         record('rejected_reward_amount',{rewardAmount:String(params.reward_amount||'')});
-        return send(res,200,{ok:true,credited:false,reason:'reward_amount_not_positive_integer'});
+        return send(req,res,200,{ok:true,credited:false,reason:'reward_amount_not_positive_integer'});
       }
       const userId=String(params.user_id||'').trim();
       const customData=String(params.custom_data||'').trim();
@@ -500,229 +1156,490 @@ const server=http.createServer(async(req,res)=>{
       const acc=accountByActivityId(userId);
       if(!acc||customActivityId!==userId||!customDeviceId||customDeviceId!==acc.deviceId){
         record('rejected_account_device',{userId});
-        return send(res,200,{ok:true,credited:false,reason:'account_device_mismatch'});
+        return send(req,res,200,{ok:true,credited:false,reason:'account_device_mismatch'});
       }
       ensureAccountFields(acc);
-      if(!acc.phoneVerified){
+      if(!isVerified(acc)){
         record('rejected_phone_not_verified',{phone:acc.phone});
-        return send(res,200,{ok:true,credited:false,reason:'phone_not_verified'});
+        return send(req,res,200,{ok:true,credited:false,reason:'phone_not_verified'});
       }
       const requested=Math.min(Number(params.reward_amount),ADMOB_MAX_COINS_PER_CALLBACK);
       const credited=creditWithinDailyCap(acc,requested,false);
       recordConfirmedActivity(acc,1);
       record('confirmed',{phone:acc.phone,requestedCoins:requested,creditedCoins:credited,rewardAmount:Number(params.reward_amount),adUnit:String(params.ad_unit||'')});
       tryUnlockReferral(acc);save();
-      return send(res,200,{ok:true,credited:credited>0,creditedCoins:credited,requestedCoins:requested});
+      return send(req,res,200,{ok:true,credited:credited>0,creditedCoins:credited,requestedCoins:requested});
     }
     // ayeT Offerwall S2S: GET موقّع HMAC. بدون سر في البيئة يظل 501 ولا تُخترع مفاتيح.
     if(p==='/api/ayet/callback'&&req.method==='GET'){
-      if(!AYET_CALLBACK_ENABLED)return send(res,501,{ok:false,error:'ayet callback not linked yet'});
+      if(!AYET_CALLBACK_ENABLED)return send(req,res,501,{ok:false,error:'ayet callback not linked yet'});
+      if(rateLimited(req,'ayet-callback',600,60*1000))return send(req,res,429,{ok:false,error:'too many requests'});
       const params=verifyAyetCallback(req);
-      if(!params)return send(res,403,{ok:false,error:'invalid signature'});
+      if(!params)return send(req,res,403,{ok:false,error:'invalid signature'});
       const tx=String(params.transaction_id||'').trim();
       const externalId=String(params.external_identifier||'').trim();
-      if(!tx||!externalId)return send(res,400,{ok:false,error:'transaction_id and external_identifier required'});
+      if(!tx||!externalId)return send(req,res,400,{ok:false,error:'transaction_id and external_identifier required'});
       const isChargeback=params.is_chargeback==='1'||String(params.callback_type||'')==='chargeback'||tx.startsWith('r-');
       const callbackType=String(params.callback_type||(isChargeback?'chargeback':'conversion'));
-      const txKey='ayet:'+tx;
-      if(db.activityTransactions[txKey])return send(res,200,{ok:true,duplicate:true});
-      const record=(status,extra)=>{db.activityTransactions[txKey]=Object.assign({source:'ayet',transactionId:tx,callbackType,status,at:new Date().toISOString()},extra||{});save();};
-      // إشعارات أحداث بلا مكافأة لا تمنح ولا تحجب conversion لاحقًا بنفس الرقم: تُسجّل بمفتاح منفصل.
+      const originalId=tx.startsWith('r-')?tx.slice(2):tx;
+      const txKey='ayet:'+originalId;
+      const chargebackKey='ayet-chargeback:'+originalId;
+      // إشعارات أحداث بلا مكافأة لا تمنح ولا تحجب conversion لاحقًا بنفس الرقم.
       if(!isChargeback&&callbackType!=='conversion'){
         const eventKey='ayet-event:'+tx+':'+callbackType;
-        if(!db.activityTransactions[eventKey])db.activityTransactions[eventKey]={source:'ayet',transactionId:tx,callbackType,status:'event_only',at:new Date().toISOString()};
-        save();return send(res,200,{ok:true,credited:false,reason:'event_only'});
+        if(!db.activityTransactions[eventKey])
+          db.activityTransactions[eventKey]={source:'ayet',transactionId:tx,callbackType,status:'event_only',at:new Date().toISOString()};
+        save();
+        return send(req,res,200,{ok:true,credited:false,reason:'event_only'});
       }
       if(params.is_sandbox==='1'){
-        record('sandbox_ignored',{externalIdentifier:externalId});
-        return send(res,200,{ok:true,credited:false,reason:'sandbox'});
+        // sandbox لا يحرق رقم المعاملة الحقيقي
+        const sandboxKey='ayet-sandbox:'+tx+':'+callbackType;
+        if(!db.activityTransactions[sandboxKey])
+          db.activityTransactions[sandboxKey]={source:'ayet',transactionId:tx,callbackType,status:'sandbox_ignored',externalIdentifier:externalId,at:new Date().toISOString()};
+        save();
+        return send(req,res,200,{ok:true,credited:false,reason:'sandbox'});
+      }
+      const recordConversion=(status,extra)=>{
+        recordTx(txKey,Object.assign({source:'ayet',transactionId:originalId,callbackType:'conversion',status},extra||{}));save();
+      };
+      const recordChargeback=(status,extra)=>{
+        recordTx(chargebackKey,Object.assign({source:'ayet',transactionId:tx,originalTransactionId:originalId,callbackType:'chargeback',status},extra||{}));save();
+      };
+      // تكرار نهائي فقط: conversion مؤكدة/معكوسة، أو chargeback مطبق فعلًا.
+      // نفس رقم المعاملة مع نوع خصم يُعالج كخصم لا كتكرار لأن مفتاح الخصم منفصل.
+      if(!isChargeback&&txIsTerminal(db.activityTransactions[txKey]))
+        return send(req,res,200,{ok:true,duplicate:true});
+      if(isChargeback){
+        const existingCb=db.activityTransactions[chargebackKey];
+        if(existingCb&&existingCb.applied){
+          const orig=db.activityTransactions[txKey];
+          const fullyReversed=!orig||(Number(orig.reversedCoinsTotal)||0)>=(Number(orig.creditedCoins)||0);
+          if(fullyReversed)return send(req,res,200,{ok:true,duplicate:true});
+          // خصم جزئي سابق: خصم لاحق لنفس المعاملة يطبق الباقي فقط، لا يخصم من جديد فوق الممنوح.
+        }
       }
       if(AYET_PLACEMENT_IDENTIFIER&&String(params.placement_identifier||'')!==AYET_PLACEMENT_IDENTIFIER){
-        record('rejected_placement',{externalIdentifier:externalId});
-        return send(res,200,{ok:true,credited:false,reason:'placement_mismatch'});
+        if(isChargeback)recordChargeback('rejected_placement',{applied:false,externalIdentifier:externalId});
+        else recordConversion('rejected_placement',{externalIdentifier:externalId});
+        return send(req,res,200,{ok:true,credited:false,reason:'placement_mismatch'});
       }
       if(AYET_ADSLOT_ID&&String(params.adslot_id||'')!==AYET_ADSLOT_ID){
-        record('rejected_adslot',{externalIdentifier:externalId});
-        return send(res,200,{ok:true,credited:false,reason:'adslot_mismatch'});
+        if(isChargeback)recordChargeback('rejected_adslot',{applied:false,externalIdentifier:externalId});
+        else recordConversion('rejected_adslot',{externalIdentifier:externalId});
+        return send(req,res,200,{ok:true,credited:false,reason:'adslot_mismatch'});
       }
       const acc=accountByActivityId(externalId)||findAccount(externalId);
       if(!acc){
-        record('rejected_unknown_account',{externalIdentifier:externalId});
-        return send(res,200,{ok:true,credited:false,reason:'unknown_account'});
+        if(isChargeback)recordChargeback('rejected_unknown_account',{applied:false,externalIdentifier:externalId});
+        else recordConversion('rejected_unknown_account',{externalIdentifier:externalId});
+        return send(req,res,200,{ok:true,credited:false,reason:'unknown_account'});
       }
       ensureAccountFields(acc);
       if(params.custom_1&&String(params.custom_1)!==acc.deviceId){
-        record('rejected_device',{phone:acc.phone});
-        return send(res,200,{ok:true,credited:false,reason:'device_mismatch'});
+        if(isChargeback)recordChargeback('rejected_device',{applied:false,phone:acc.phone,externalIdentifier:externalId});
+        else recordConversion('rejected_device',{phone:acc.phone,externalIdentifier:externalId});
+        return send(req,res,200,{ok:true,credited:false,reason:'device_mismatch'});
       }
-      const rawAmount=Number(params.currency_amount);
-      if(!Number.isFinite(rawAmount)||rawAmount===0){
-        record('rejected_amount',{phone:acc.phone,currencyAmount:String(params.currency_amount||'')});
-        return send(res,200,{ok:true,credited:false,reason:'invalid_currency_amount'});
-      }
+      const rawAmount=params.currency_amount===undefined?NaN:Number(params.currency_amount);
       if(isChargeback){
-        // reversal: الرقم الأصلي بدون r- إن وُجد. نخصم ما مُنح فعلًا فقط، لا مبلغًا لم يُمنح بسبب الحد/الإثبات.
-        const originalId=tx.startsWith('r-')?tx.slice(2):tx;
-        const original=db.activityTransactions['ayet:'+originalId];
-        let toReverse;
-        if(original&&original.status==='confirmed'&&typeof original.creditedCoins==='number')toReverse=original.creditedCoins;
-        else if(original)toReverse=0;
-        else toReverse=Math.floor(Math.abs(rawAmount));
-        if(original&&original.phone&&original.phone!==acc.phone){
-          record('rejected_reversal_account_mismatch',{phone:acc.phone,originalTransactionId:originalId});
-          return send(res,200,{ok:true,credited:false,reason:'reversal_account_mismatch'});
+        const original=db.activityTransactions[txKey];
+        // خصم لمعاملة أصلية غير موجودة/غير مؤكدة: لا خصم من رصيد لم يأتِ منها.
+        // يُسجّل معلّقًا بأمان، ولو وصلت المعاملة الأصلية بعدها يُطبق الخصم عليها هي فقط.
+        if(!original||!txIsTerminal(original)||typeof original.creditedCoins!=='number'){
+          recordChargeback('chargeback_held_no_original',{applied:false,phone:acc.phone,externalIdentifier:externalId,currencyAmount:Number.isFinite(rawAmount)?rawAmount:null});
+          return send(req,res,200,{ok:true,credited:false,reversed:false,reason:'chargeback_held_unknown_original',reversedCoins:0,balance:acc.coins});
         }
+        if(original.phone&&original.phone!==acc.phone){
+          recordChargeback('rejected_reversal_account_mismatch',{applied:false,phone:acc.phone,externalIdentifier:externalId});
+          return send(req,res,200,{ok:true,credited:false,reversed:false,reason:'reversal_account_mismatch',reversedCoins:0});
+        }
+        const alreadyReversed=Number(original.reversedCoinsTotal)||0;
+        const reversible=Math.max(0,original.creditedCoins-alreadyReversed);
+        if(reversible<=0){
+          recordChargeback('reversal_confirmed',{applied:true,phone:acc.phone,reversedCoins:0,debitedCoins:0,debtAdded:0});
+          return send(req,res,200,{ok:true,duplicate:true,reversed:true,reversedCoins:0,balance:acc.coins,coinDebt:acc.coinDebt});
+        }
+        // مبلغ الخصم لو مذكور يحدّ الخصم، ولو صفر/غير مذكور نعكس ما مُنح فعلًا كله.
+        const requestedReverse=Number.isFinite(rawAmount)&&Math.floor(Math.abs(rawAmount))>0
+          ?Math.floor(Math.abs(rawAmount)):reversible;
+        const toReverse=Math.min(reversible,requestedReverse);
         const result=debitForReversal(acc,toReverse);
-        if(original&&original.status==='confirmed')original.status='reversed';
-        record('reversal_confirmed',{phone:acc.phone,originalTransactionId:originalId,reversedCoins:toReverse,debitedCoins:result.debited,debtAdded:result.debtAdded,currencyAmount:rawAmount});
+        original.reversedCoinsTotal=alreadyReversed+toReverse;
+        original.status=original.reversedCoinsTotal>=original.creditedCoins?'reversed':'partially_reversed';
+        recordChargeback('reversal_confirmed',{applied:true,phone:acc.phone,externalIdentifier:externalId,
+          reversedCoins:toReverse,debitedCoins:result.debited,debtAdded:result.debtAdded,
+          currencyAmount:Number.isFinite(rawAmount)?rawAmount:null});
         save();
-        return send(res,200,{ok:true,reversed:true,reversedCoins:toReverse,debitedCoins:result.debited,debtAdded:result.debtAdded,balance:acc.coins,coinDebt:acc.coinDebt});
+        return send(req,res,200,{ok:true,reversed:true,reversedCoins:toReverse,debitedCoins:result.debited,debtAdded:result.debtAdded,balance:acc.coins,coinDebt:acc.coinDebt});
       }
-      if(rawAmount<0){
-        record('rejected_amount',{phone:acc.phone,currencyAmount:rawAmount});
-        return send(res,200,{ok:true,credited:false,reason:'invalid_currency_amount'});
+      // conversion
+      if(!Number.isFinite(rawAmount)||rawAmount<=0){
+        recordConversion('rejected_amount',{phone:acc.phone,externalIdentifier:externalId,currencyAmount:String(params.currency_amount||'')});
+        return send(req,res,200,{ok:true,credited:false,reason:'invalid_currency_amount'});
       }
-      if(!acc.phoneVerified){
-        record('rejected_phone_not_verified',{phone:acc.phone,currencyAmount:rawAmount});
-        return send(res,200,{ok:true,credited:false,reason:'phone_not_verified'});
+      if(!isVerified(acc)){
+        recordConversion('rejected_phone_not_verified',{phone:acc.phone,externalIdentifier:externalId,currencyAmount:rawAmount});
+        return send(req,res,200,{ok:true,credited:false,reason:'phone_not_verified'});
       }
-      // currency_amount كما ضبطه المالك في ayeT بعملة الكوينز؛ الكسر لا يُمنح، والصحيح فقط داخل حد اليوم.
       const requested=Math.floor(rawAmount);
       if(requested<=0){
-        record('rejected_amount_below_one_coin',{phone:acc.phone,currencyAmount:rawAmount});
-        return send(res,200,{ok:true,credited:false,reason:'amount_below_one_coin'});
+        recordConversion('rejected_amount_below_one_coin',{phone:acc.phone,externalIdentifier:externalId,currencyAmount:rawAmount});
+        return send(req,res,200,{ok:true,credited:false,reason:'amount_below_one_coin'});
       }
       const credited=creditWithinDailyCap(acc,requested,false);
       recordConfirmedActivity(acc,1);
-      record('confirmed',{phone:acc.phone,requestedCoins:requested,creditedCoins:credited,currencyAmount:rawAmount,payoutUsd:String(params.payout_usd||'')});
+      recordConversion('confirmed',{phone:acc.phone,externalIdentifier:externalId,requestedCoins:requested,
+        creditedCoins:credited,reversedCoinsTotal:0,currencyAmount:rawAmount,payoutUsd:String(params.payout_usd||'')});
+      // خصم معلّق وصل قبل المعاملة الأصلية: يُطبق الآن على ما مُنح منها فقط، لنفس الحساب فقط.
+      let chargebackApplied=0;
+      const heldCb=db.activityTransactions[chargebackKey];
+      if(heldCb&&!heldCb.applied&&heldCb.status==='chargeback_held_no_original'){
+        const cbAccount=accountByActivityId(heldCb.externalIdentifier||'')||findAccount(heldCb.externalIdentifier||'');
+        if(cbAccount&&cbAccount.phone===acc.phone){
+          const cbAmount=Number(heldCb.currencyAmount);
+          const wanted=Number.isFinite(cbAmount)&&Math.floor(Math.abs(cbAmount))>0?Math.floor(Math.abs(cbAmount)):credited;
+          chargebackApplied=Math.min(credited,wanted);
+          const result=debitForReversal(acc,chargebackApplied);
+          const original=db.activityTransactions[txKey];
+          original.reversedCoinsTotal=chargebackApplied;
+          original.status=chargebackApplied>=credited?'reversed':'partially_reversed';
+          recordChargeback('reversal_confirmed',{applied:true,phone:acc.phone,externalIdentifier:heldCb.externalIdentifier,
+            reversedCoins:chargebackApplied,debitedCoins:result.debited,debtAdded:result.debtAdded,appliedOnConversion:true});
+        }
+      }
       tryUnlockReferral(acc);save();
-      return send(res,200,{ok:true,credited:credited>0,creditedCoins:credited,requestedCoins:requested});
+      return send(req,res,200,{ok:true,credited:credited>0,creditedCoins:credited,requestedCoins:requested,chargebackAppliedCoins:chargebackApplied,balance:acc.coins});
     }
     // العجلة وهدية اليوم من الخادم فقط، داخل حد 100 يوميًا، وبعد إثبات الرقم وربط الجهاز.
-    // النشاط المؤكد يأتي من callbacks الشبكات/المهام فقط؛ ادعاء العميل وحده لا يفتح أيًا منهما.
+    // حد 60 محاولة/ساعة لكل رقم+IP (لا تُحظر NAT جماعية)، مع سقف IP عام أعلى ضد الإغراق.
     if((p==='/api/rewards/wheel'||p==='/api/rewards/daily-gift')&&req.method==='POST'){
-      if(rateLimited(req,'rewards',60,60*60*1000))return send(res,429,{error:'too many requests'});
       const b=await body(req);
-      const acc=findAccount(b.phone);
-      // رد موحّد لعدم وجود الحساب أو اختلاف الجهاز، حتى لا يُكشف من رقم الهاتف وحده هل الحساب مسجل
-      if(!acc||!b.deviceId||String(b.deviceId)!==acc.deviceId)return send(res,404,{error:'account not found'});
+      const phone=normalizePhone(b.phone);
+      if(rateLimited(req,'rewards',600,60*60*1000)||rateLimitedKey('rewards-phone:'+phone+':'+clientIp(req),60,60*60*1000))
+        return send(req,res,429,{error:'too many requests'});
+      const acc=findAccount(phone);
+      if(!acc||!b.deviceId||String(b.deviceId)!==acc.deviceId)return send(req,res,404,{error:'account not found'});
       ensureAccountFields(acc);const today=resetDailyCounters(acc);
-      if(!acc.phoneVerified)return send(res,403,{error:'phone not verified'});
+      if(!isVerified(acc))return send(req,res,403,{error:'phone not verified'});
       if(p==='/api/rewards/daily-gift'){
-        // مرة واحدة يوميًا، وبعد نشاط مؤكد في اليوم نفسه. أي رفض لا يستهلك هدية اليوم ولا يقدّم السلسلة.
         if(acc.dailyGiftDate===today)
-          return send(res,409,{error:'daily gift already claimed',dailyGiftStreak:acc.dailyGiftStreak,account:publicAccount(acc)});
+          return send(req,res,409,{error:'daily gift already claimed',dailyGiftStreak:acc.dailyGiftStreak,account:publicAccount(acc)});
         if(acc.activityToday<DAILY_GIFT_ACTIVITY_REQUIRED_TODAY)
-          return send(res,403,{error:'confirmed activity required',requiredActivityToday:DAILY_GIFT_ACTIVITY_REQUIRED_TODAY,activityToday:acc.activityToday,dailyGiftStreak:acc.dailyGiftStreak,account:publicAccount(acc)});
+          return send(req,res,403,{error:'confirmed activity required',requiredActivityToday:DAILY_GIFT_ACTIVITY_REQUIRED_TODAY,activityToday:acc.activityToday,dailyGiftStreak:acc.dailyGiftStreak,account:publicAccount(acc)});
         const streak=nextDailyGiftStreak(acc,today);
         const reward=DAILY_GIFT_STREAK_REWARDS[streak-1];
         if(dailyRoom(acc)<reward)
-          return send(res,409,{error:'daily cap reached',rewardCoins:reward,dailyGiftStreak:acc.dailyGiftStreak,account:publicAccount(acc)});
+          return send(req,res,409,{error:'daily cap reached',rewardCoins:reward,dailyGiftStreak:acc.dailyGiftStreak,account:publicAccount(acc)});
         const credited=creditWithinDailyCap(acc,reward,false);
         acc.dailyGiftDate=today;acc.dailyGiftStreak=streak;save();
-        return send(res,200,{ok:true,rewardCoins:reward,creditedCoins:credited,dailyGiftStreak:streak,nextStreakRewardCoins:DAILY_GIFT_STREAK_REWARDS[streak%DAILY_GIFT_STREAK_REWARDS.length],account:publicAccount(acc)});
+        return send(req,res,200,{ok:true,rewardCoins:reward,creditedCoins:credited,dailyGiftStreak:streak,nextStreakRewardCoins:DAILY_GIFT_STREAK_REWARDS[streak%DAILY_GIFT_STREAK_REWARDS.length],account:publicAccount(acc)});
       }
-      // العجلة: حتى 3 لفات، وكل لفة تحتاج 5 أنشطة مؤكدة منفصلة خاصة بها اليوم
-      // (الأولى عند 5، والثانية عند 10، والثالثة عند 15). الجائزة 2 ثابتة.
-      // أي رفض (شرط ناقص/حد ممتلئ/لفات خلصت) لا يستهلك لفة.
       const spinsToday=acc.wheelSpinsToday;
       if(spinsToday>=WHEEL_MAX_SPINS_PER_DAY)
-        return send(res,409,{error:'wheel spins finished today',prizeCoins:WHEEL_PRIZE_COINS,spinsToday,spinsRemaining:0,activityToday:acc.activityToday,account:publicAccount(acc)});
+        return send(req,res,409,{error:'wheel spins finished today',prizeCoins:WHEEL_PRIZE_COINS,spinsToday,spinsRemaining:0,activityToday:acc.activityToday,account:publicAccount(acc)});
       const requiredActivityToday=(spinsToday+1)*WHEEL_ACTIVITY_PER_SPIN;
       if(acc.activityToday<requiredActivityToday)
-        return send(res,403,{error:'confirmed activity required',prizeCoins:WHEEL_PRIZE_COINS,requiredActivityToday,activityToday:acc.activityToday,activityRemaining:requiredActivityToday-acc.activityToday,spinsToday,spinsRemaining:WHEEL_MAX_SPINS_PER_DAY-spinsToday,account:publicAccount(acc)});
+        return send(req,res,403,{error:'confirmed activity required',prizeCoins:WHEEL_PRIZE_COINS,requiredActivityToday,activityToday:acc.activityToday,activityRemaining:requiredActivityToday-acc.activityToday,spinsToday,spinsRemaining:WHEEL_MAX_SPINS_PER_DAY-spinsToday,account:publicAccount(acc)});
       if(dailyRoom(acc)<WHEEL_PRIZE_COINS)
-        return send(res,409,{error:'daily cap reached',prizeCoins:WHEEL_PRIZE_COINS,requiredActivityToday,activityToday:acc.activityToday,spinsToday,spinsRemaining:WHEEL_MAX_SPINS_PER_DAY-spinsToday,account:publicAccount(acc)});
+        return send(req,res,409,{error:'daily cap reached',prizeCoins:WHEEL_PRIZE_COINS,requiredActivityToday,activityToday:acc.activityToday,spinsToday,spinsRemaining:WHEEL_MAX_SPINS_PER_DAY-spinsToday,account:publicAccount(acc)});
       const credited=creditWithinDailyCap(acc,WHEEL_PRIZE_COINS,false);
       acc.wheelSpinsToday+=1;save();
-      return send(res,200,{ok:true,prize:WHEEL_PRIZE_COINS,prizeCoins:WHEEL_PRIZE_COINS,creditedCoins:credited,spinsToday:acc.wheelSpinsToday,spinsRemaining:WHEEL_MAX_SPINS_PER_DAY-acc.wheelSpinsToday,activityToday:acc.activityToday,nextRequiredActivityToday:acc.wheelSpinsToday<WHEEL_MAX_SPINS_PER_DAY?(acc.wheelSpinsToday+1)*WHEEL_ACTIVITY_PER_SPIN:null,account:publicAccount(acc)});
+      return send(req,res,200,{ok:true,prize:WHEEL_PRIZE_COINS,prizeCoins:WHEEL_PRIZE_COINS,creditedCoins:credited,spinsToday:acc.wheelSpinsToday,spinsRemaining:WHEEL_MAX_SPINS_PER_DAY-acc.wheelSpinsToday,activityToday:acc.activityToday,nextRequiredActivityToday:acc.wheelSpinsToday<WHEEL_MAX_SPINS_PER_DAY?(acc.wheelSpinsToday+1)*WHEEL_ACTIVITY_PER_SPIN:null,account:publicAccount(acc)});
     }
-    // الطلبات: تصل للمالك في لوحة التحكم
-    if(p==='/api/orders'&&req.method==='POST'){if(rateLimited(req,'orders',120,60*60*1000))return send(res,429,{error:'too many requests'});const b=await body(req);
-      const phone=normalizePhone(b.phone);if(!phone)return send(res,400,{error:'invalid egyptian mobile number'});
-      // نوع الدفع قائمة بيضاء فقط: أي صيغة تانية (Coins / coins بمسافة / coin) كانت بتعدي كطلب
-      // شكله مدفوع بالكوينز من غير حجز أي كوينز ولا فحص جهاز، ولو اتأكد يفتح الإحالة كطلب مدفوع.
+    // الطلبات: كاش (شحن سريع بدون تسجيل مسموح) أو كوينز (جهاز مسجل + رقم مُثبت + حجز فوري)،
+    // أو شحن كوينز خاص من التطبيق: carrier:"coins" بالظبط وbundle:"شحن كوينز <pack>" ودفع كاش.
+    // الباقة والشركة والسعر دائمًا من كتالوج/قواعد السيرفر، لا من العميل.
+    if(p==='/api/orders'&&req.method==='POST'){
+      const b=await body(req);
+      const phone=normalizePhone(b.phone);
+      if(rateLimited(req,'orders',600,60*60*1000)||rateLimitedKey('orders-phone:'+phone+':'+clientIp(req),60,60*60*1000))
+        return send(req,res,429,{error:'too many requests'});
+      if(!phone)return send(req,res,400,{error:'invalid egyptian mobile number'});
+      // نوع الدفع قائمة بيضاء بالضبط: cash أو coins فقط.
       const payWith=String(b.payWith||'cash');
-      if(payWith!=='cash'&&payWith!=='coins')return send(res,400,{error:'invalid payWith'});
-      let price=Math.max(0,Math.min(100000,Number(b.price)||0));
-      if(payWith==='coins'){
-        // السعر من كتالوج السيرفر فقط، لا من العميل: مطابقة اسم الباقة والشركة بالضبط.
-        const wantBundle=String(b.bundle||'').trim(),wantCarrier=String(b.carrier||'').trim().toLowerCase();
-        const matches=[];
-        for(const [key,car] of Object.entries(db.catalog.carriers||{})){
-          if(wantCarrier&&wantCarrier!==key&&wantCarrier!==String(car.name||'').toLowerCase())continue;
-          for(const bun of (car.bundles||[]))if(String(bun.name||'').trim()===wantBundle)matches.push(Number(bun.price)||0);
+      if(payWith!=='cash'&&payWith!=='coins')return send(req,res,400,{error:'invalid payWith'});
+      const idemKey=idempotencyKeyOf(req,b);
+      if(idemKey===null)return send(req,res,400,{error:'invalid idempotencyKey'});
+      const idemScope='order:'+payWith+':'+phone;
+      // شحن الكوينز: صيغة التطبيق بالحرف فقط. أي صيغة ملتوية أخرى لـcarrier (Coins/مسافات/كوينز/مصفوفة...)
+      // لا تدخل هذا المسار وتسقط في تحقق الكتالوج أسفل كشركة غير معروفة فتُرفض.
+      if(b.carrier==='coins'){
+        if(payWith!=='cash')
+          return send(req,res,400,{error:'شحن الكوينز بيتدفع كاش بس',code:'coin_topup_cash_only'});
+        const bundleText=typeof b.bundle==='string'?b.bundle.trim():'';
+        const packMatch=bundleText.match(/^شحن كوينز (200|500|1000|2000|4000)$/);
+        if(!packMatch)
+          return send(req,res,400,{error:'باقة شحن الكوينز غير مسموحة',code:'coin_topup_pack_not_allowed'});
+        const packCoins=Number(packMatch[1]);
+        const price=packCoins/20; // سعر السيرفر بالظبط: 20 كوينز = 1 جنيه
+        if(b.packCoins!==undefined&&b.packCoins!==packCoins)
+          return send(req,res,400,{error:'باقة شحن الكوينز غير مسموحة',code:'coin_topup_pack_not_allowed'});
+        if(b.type!==undefined&&b.type!=='coin-topup')
+          return send(req,res,400,{error:'طلب شحن كوينز غير صالح',code:'coin_topup_invalid'});
+        // سعر مختلف عن سعر السيرفر (أو غير رقمي) يُرفض، ولا يُخزّن سعر العميل أبدًا.
+        if(b.price!==undefined&&(typeof b.price!=='number'||!Number.isFinite(b.price)||b.price!==price))
+          return send(req,res,400,{error:'سعر شحن الكوينز لازم يكون '+price+' جنيه',code:'coin_topup_price_mismatch',price});
+        const account=findAccount(phone);
+        const deviceId=validDeviceId(b.deviceId);
+        if(!account||!deviceId||account.deviceId!==deviceId)
+          return send(req,res,403,{error:'registered device required',code:'registered_device_required'});
+        ensureAccountFields(account);
+        // idempotency بعد التحقق من الحساب/الجهاز والباقة والسعر: التكرار يرجع نفس الطلب بلا إنشاء جديد.
+        const previousIdem=idempotencyLookup(idemScope,idemKey);
+        if(previousIdem){
+          const previousOrder=db.orders.find(o=>o.id===previousIdem.refId);
+          if(previousOrder)return send(req,res,200,{order:previousOrder,duplicate:true});
         }
-        if(!matches.length||matches.some(x=>x!==matches[0]))return send(res,400,{error:'unknown bundle'});
-        price=matches[0];
+        const pendingForPhone=db.orders.filter(o=>o.phone===phone&&o.status==='pending').length;
+        if(pendingForPhone>=10)
+          return send(req,res,429,{error:'عندك طلبات معلقة كتير، استنى تأكيدها الأول',code:'too_many_pending_orders'});
+        const cleanText=(v,max)=>typeof v==='string'?v.trim().slice(0,max):'';
+        const o={id:newOrderId(),type:'coin-topup',packCoins,phone,
+          carrier:'coins',carrierKey:'coins',carrierName:'شحن كوينز',
+          bundle:bundleText,price,payWith:'cash',coinsHeld:0,
+          coinTopupCredited:false,coinTopupReversed:false,
+          customerName:cleanText(b.customerName,80),paymentMethod:cleanText(b.paymentMethod,60),
+          note:cleanText(b.note,300),
+          registered:true,accountPhone:account.phone,deviceId,
+          status:'pending',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
+        db.orders.unshift(o);
+        idempotencyRecord(idemScope,idemKey,'order',o.id,phone);
+        save();
+        return send(req,res,201,{order:o});
       }
+      const previousIdem=idempotencyLookup(idemScope,idemKey);
+      if(previousIdem){
+        const previousOrder=db.orders.find(o=>o.id===previousIdem.refId);
+        if(previousOrder)return send(req,res,200,{order:previousOrder,duplicate:true});
+      }
+      const lookup=lookupOrderBundle(b);
+      if(lookup.error)return send(req,res,lookup.status||400,{error:lookup.error,code:lookup.code||undefined});
+      const price=lookup.price;
+      const account=findAccount(phone);
       let coinsHeld=0;
       if(payWith==='coins'){
-        // طلب بالكوينز: لازم جهاز مسجل ورصيد يكفي السعر (20 كوينز = جنيه)،
-        // وتُحجز الكوينز فورًا وترجع مرة واحدة لو المالك رفض/ألغى.
-        const acc=findAccount(phone);
-        if(!acc||!b.deviceId||String(b.deviceId)!==acc.deviceId)return send(res,403,{error:'registered device required'});
-        ensureAccountFields(acc);
-        coinsHeld=Math.ceil(price*20);
-        if(price<=0||coinsHeld<=0||acc.coins<coinsHeld)return send(res,400,{error:'insufficient coins'});
-        acc.coins-=coinsHeld;
+        if(!account||!b.deviceId||String(b.deviceId)!==account.deviceId)
+          return send(req,res,403,{error:'registered device required'});
+        ensureAccountFields(account);
+        if(!isVerified(account))
+          return send(req,res,403,{error:'لازم إثبات رقمك الأول قبل الطلب بالكوينز',code:'phone_not_verified'});
+        coinsHeld=Math.ceil(price*20); // 20 كوينز = 1 جنيه
+        if(coinsHeld<=0||account.coins<coinsHeld)return send(req,res,400,{error:'insufficient coins'});
+      }else{
+        // حد طلبات معلقة لكل رقم ضد إغراق قائمة المالك (الشحن السريع بدون حساب يفضل شغال)
+        const pendingForPhone=db.orders.filter(o=>o.phone===phone&&o.status==='pending').length;
+        if(pendingForPhone>=10)
+          return send(req,res,429,{error:'عندك طلبات معلقة كتير، استنى تأكيدها الأول',code:'too_many_pending_orders'});
       }
-      const o={id:'MRJ-'+crypto.randomBytes(3).toString('hex').toUpperCase(),phone,carrier:String(b.carrier||'').slice(0,40),bundle:String(b.bundle||'').slice(0,120),price,payWith,coinsHeld,status:'pending',createdAt:new Date().toISOString()};
-      db.orders.unshift(o);save();return send(res,201,{order:o});}
-    if(p==='/api/orders'&&req.method==='GET'){if(!(await ownerAuthorized(req)))return send(res,401,{error:'unauthorized'});return send(res,200,{orders:db.orders});}
+      if(payWith==='coins')account.coins-=coinsHeld;
+      const clientCarrier=String(b.carrier||'').trim().slice(0,40);
+      const cleanText=(v,max)=>typeof v==='string'?v.trim().slice(0,max):'';
+      const o={id:newOrderId(),phone,
+        carrier:clientCarrier||lookup.carrierKey,carrierKey:lookup.carrierKey,carrierName:lookup.carrierName,
+        bundle:String(lookup.bundle.name).slice(0,200),price,payWith,coinsHeld,
+        customerName:cleanText(b.customerName,80),paymentMethod:cleanText(b.paymentMethod,60),
+        note:cleanText(b.note,300),
+        registered:!!account,accountPhone:account?account.phone:'',
+        deviceId:validDeviceId(b.deviceId)||'',
+        status:'pending',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
+      db.orders.unshift(o);
+      idempotencyRecord(idemScope,idemKey,'order',o.id,phone);
+      save();
+      return send(req,res,201,{order:o});
+    }
+    if(p==='/api/orders'&&req.method==='GET'){
+      if(!(await requireOwner(req,res)))return;
+      return send(req,res,200,{orders:db.orders});
+    }
     const om=p.match(/^\/api\/orders\/([\w-]+)\/status$/);
-    if(om&&req.method==='POST'){if(!(await ownerAuthorized(req)))return send(res,401,{error:'unauthorized'});
-      const b=await body(req);const o=db.orders.find(x=>x.id===om[1]);if(!o)return send(res,404,{error:'not found'});
+    if(om&&req.method==='POST'){
+      if(!(await requireOwner(req,res)))return;
+      const b=await body(req);
+      const o=db.orders.find(x=>x.id===om[1]);
+      if(!o)return send(req,res,404,{error:'not found'});
       const was=o.status,next=b.status||o.status;
-      if(!['pending','confirmed','done','cancelled','rejected'].includes(next))return send(res,400,{error:'invalid status'});
-      // انتقالات مسموحة فقط: لا رجوع من مؤكد/منتهي إلى معلق ثم إلغاء واسترداد
-      const allowed={pending:['pending','confirmed','done','cancelled','rejected'],confirmed:['confirmed','done'],done:['done'],cancelled:['cancelled'],rejected:['rejected']};
-      if(!(allowed[was]||[]).includes(next))return send(res,409,{error:'invalid status transition'});
-      o.status=next;
+      if(!['pending','confirmed','done','cancelled','rejected'].includes(next))
+        return send(req,res,400,{error:'invalid status'});
+      // انتقالات مسموحة فقط. المالك يقدر يلغي مؤكدًا (confirmed->cancelled) مع رد الكوينز مرة واحدة،
+      // والحالات النهائية (done/cancelled/rejected) مقفولة إلا تكرار نفس الحالة.
+      const allowed={pending:['pending','confirmed','done','cancelled','rejected'],
+        confirmed:['confirmed','done','cancelled'],
+        done:['done'],cancelled:['cancelled'],rejected:['rejected']};
+      if(!(allowed[was]||[]).includes(next))return send(req,res,409,{error:'invalid status transition'});
+      // شحن الكوينز: التأكيد (أو done مباشرة) يضيف الباقة مرة واحدة فقط بعلم coinTopupCredited،
+      // وإلغاء المؤكد يخصمها مرة واحدة بعلم coinTopupReversed. لو اتصرفت والرصيد لا يكفي،
+      // يُمنع الإلغاء برسالة واضحة ولا تتغير الحالة ولا يصبح الرصيد سالبًا.
+      // الكوينز المشتراة لا تدخل حد الكسب اليومي 100 (ليست كسبًا)، فتُضاف كاملة.
+      const isCoinTopup=o.type==='coin-topup';
+      if(isCoinTopup&&!validCoinTopupOrder(o))
+        return send(req,res,409,{error:'طلب شحن الكوينز ده بياناته غير صالحة',code:'coin_topup_invalid_order'});
+      const topupAccount=isCoinTopup?findAccount(o.phone):null;
+      if(isCoinTopup&&(next==='confirmed'||next==='done')&&!o.coinTopupCredited&&!o.coinTopupReversed&&!topupAccount)
+        return send(req,res,409,{error:'حساب شحن الكوينز مش موجود، التأكيد اتوقف',code:'coin_topup_account_not_found'});
+      if(isCoinTopup&&next==='cancelled'&&was==='confirmed'&&o.coinTopupCredited&&!o.coinTopupReversed){
+        if(!topupAccount)
+          return send(req,res,409,{error:'حساب شحن الكوينز مش موجود، الإلغاء اتوقف',code:'coin_topup_account_not_found'});
+        ensureAccountFields(topupAccount);
+        if(topupAccount.coins<o.packCoins)
+          return send(req,res,409,{error:'مش قادر تلغي شحن الكوينز المؤكد لأن الكوينز اتصرفت والرصيد الحالي '+topupAccount.coins+' أقل من '+o.packCoins,
+            code:'coin_topup_already_spent',balance:topupAccount.coins,packCoins:o.packCoins});
+      }
+      o.status=next;o.updatedAt=new Date().toISOString();
+      if(isCoinTopup&&(next==='confirmed'||next==='done')&&!o.coinTopupCredited&&!o.coinTopupReversed){
+        ensureAccountFields(topupAccount);
+        topupAccount.coins+=o.packCoins;
+        o.coinTopupCredited=true;
+        o.coinTopupCreditedCoins=o.packCoins;
+        o.coinTopupCreditedAt=new Date().toISOString();
+      }
+      if(isCoinTopup&&next==='cancelled'&&was==='confirmed'&&o.coinTopupCredited&&!o.coinTopupReversed){
+        ensureAccountFields(topupAccount);
+        topupAccount.coins-=o.packCoins;
+        o.coinTopupReversed=true;
+        o.coinTopupReversedAt=new Date().toISOString();
+      }
       if((next==='cancelled'||next==='rejected')&&o.coinsHeld>0&&!o.coinsRefunded){
-        const acc=findAccount(o.phone);if(acc){ensureAccountFields(acc);acc.coins+=o.coinsHeld;}
+        const acc=findAccount(o.phone);
+        if(acc){ensureAccountFields(acc);acc.coins+=o.coinsHeld;}
         o.coinsRefunded=true;
       }
-      // أول طلب مدفوع مؤكد يفتح الإحالة بشرط إثبات الرقم (طلب الكوينز لا يُحسب طلبًا مدفوعًا)
-      if((o.status==='confirmed'||o.status==='done')&&o.payWith!=='coins'){
+      // أول طلب مدفوع مؤكد يفتح الإحالة: كاش فقط، سعره>0، ورقمه هو رقم حساب الصديق نفسه.
+      // طلب الدفع بالكوينز لا يُحسب طلبًا مدفوعًا، وطلب لرقم آخر لا يفتح إحالة هذا الحساب.
+      // شحن الكوينز يُحسب فقط كطلب مدفوع حقيقي مؤكد أُضيفت كوينزه ولم يُلغَ (لا معلق ولا مرفوض).
+      if((o.status==='confirmed'||o.status==='done')&&o.payWith==='cash'&&Number(o.price)>0&&
+        (!isCoinTopup||(o.coinTopupCredited===true&&o.coinTopupReversed!==true))){
         const acc=findAccount(o.phone);
-        if(acc){ensureAccountFields(acc);acc.referralPaidOrderConfirmed=true;tryUnlockReferral(acc);}
+        if(acc&&normalizePhone(acc.phone)===normalizePhone(o.phone)){
+          ensureAccountFields(acc);
+          acc.referralPaidOrderConfirmed=true;
+          tryUnlockReferral(acc);
+        }
       }
-      save();return send(res,200,{order:o});}
-    // استبدال الكوينز برصيد: حجز ثم موافقة/رفض المالك مع رجوع الكوينز عند الرفض (20 كوينز = 1 جنيه)
-    if(p==='/api/redeem'&&req.method==='POST'){if(rateLimited(req,'redeem',60,60*60*1000))return send(res,429,{error:'too many requests'});const b=await body(req);const a=findAccount(b.phone);
-      if(!a||!b.deviceId||String(b.deviceId)!==a.deviceId)return send(res,404,{error:'account not found'});
+      if(next==='cancelled'&&was==='confirmed'){
+        const acc=findAccount(o.phone);
+        if(acc){ensureAccountFields(acc);refreshPaidOrderFlag(acc);}
+      }
+      save();
+      return send(req,res,200,{order:o});
+    }
+    // استبدال الكوينز برصيد: جهاز مسجل + رقم مُثبت + حجز فوري (20 كوينز = 1 جنيه، من 100 كوينز)
+    if(p==='/api/redeem'&&req.method==='POST'){
+      const b=await body(req);
+      const phone=normalizePhone(b.phone);
+      if(rateLimited(req,'redeem',600,60*60*1000)||rateLimitedKey('redeem-phone:'+phone+':'+clientIp(req),60,60*60*1000))
+        return send(req,res,429,{error:'too many requests'});
+      const a=findAccount(phone);
+      if(!a||!b.deviceId||String(b.deviceId)!==a.deviceId)return send(req,res,404,{error:'account not found'});
       ensureAccountFields(a);
-      const coins=b.coins|0;if(coins<100||coins>2000||coins%100!==0||a.coins<coins)return send(res,400,{error:'invalid coins'});
-      // حد الاستبدال اليومي 100 جنيه (2000 كوينز) شامل الطلبات المعلقة والمعتمدة اليوم بتوقيت القاهرة؛ المرفوض لا يُحسب
+      const idemKey=idempotencyKeyOf(req,b);
+      if(idemKey===null)return send(req,res,400,{error:'invalid idempotencyKey'});
+      const idemScope='redeem:'+a.phone;
+      const previousIdem=idempotencyLookup(idemScope,idemKey);
+      if(previousIdem){
+        const previousRedemption=db.redemptions.find(r=>r.id===previousIdem.refId);
+        if(previousRedemption)return send(req,res,200,{redemption:previousRedemption,balance:a.coins,duplicate:true});
+      }
+      if(!isVerified(a))
+        return send(req,res,403,{error:'لازم إثبات رقمك الأول قبل استبدال الكوينز',code:'phone_not_verified'});
+      const coins=Number(b.coins);
+      if(!Number.isInteger(coins)||coins<100||coins>2000||coins%100!==0||a.coins<coins)
+        return send(req,res,400,{error:'invalid coins'});
+      // حد الاستبدال اليومي 100 جنيه (2000 كوينز) شامل المعلق والمعتمد اليوم؛ المرفوض/الملغي لا يُحسب
       const today=cairoDay();
-      const redeemedToday=db.redemptions.filter(x=>x.phone===a.phone&&x.status!=='rejected'&&cairoDay(new Date(x.createdAt))===today).reduce((s,x)=>s+(x.coins||0),0);
-      if(redeemedToday+coins>2000)return send(res,409,{error:'daily redemption cap reached',redeemedTodayCoins:redeemedToday});
-      a.coins-=coins;const r={id:'RDM-'+crypto.randomBytes(3).toString('hex').toUpperCase(),phone:a.phone,coins,egp:coins/20,status:'pending',createdAt:new Date().toISOString()};
-      db.redemptions.unshift(r);save();return send(res,201,{redemption:r,balance:a.coins});}
+      const redeemedToday=db.redemptions
+        .filter(x=>x.phone===a.phone&&x.status!=='rejected'&&x.status!=='cancelled'&&cairoDay(new Date(x.createdAt))===today)
+        .reduce((s,x)=>s+(x.coins||0),0);
+      if(redeemedToday+coins>2000)
+        return send(req,res,409,{error:'daily redemption cap reached',redeemedTodayCoins:redeemedToday});
+      a.coins-=coins;
+      const r={id:newRedemptionId(),phone:a.phone,coins,egp:coins/20,status:'pending',
+        coinsRefunded:false,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
+      db.redemptions.unshift(r);
+      idempotencyRecord(idemScope,idemKey,'redemption',r.id,a.phone);
+      save();
+      return send(req,res,201,{redemption:r,balance:a.coins});
+    }
+    // إلغاء العميل لاستبدال معلق من جهازه المسجل: رد الكوينز مرة واحدة.
+    if(p==='/api/redemptions/cancel'&&req.method==='POST'){
+      const b=await body(req);
+      const phone=normalizePhone(b.phone);
+      if(rateLimited(req,'redemption-cancel',600,60*60*1000)||rateLimitedKey('redemption-cancel-phone:'+phone+':'+clientIp(req),60,60*60*1000))
+        return send(req,res,429,{error:'too many requests'});
+      const a=findAccount(phone);
+      const id=String(b.id!==undefined?b.id:(b.redemptionId||'')).trim();
+      const r=id?db.redemptions.find(x=>x.id===id):null;
+      // رد موحّد لأي اختلاف: حساب/جهاز/استبدال غير مطابق لا يكشف شيئًا
+      if(!a||!b.deviceId||String(b.deviceId)!==a.deviceId||!r||normalizePhone(r.phone)!==normalizePhone(a.phone))
+        return send(req,res,404,{error:'not found'});
+      ensureAccountFields(a);
+      if(r.status==='cancelled'&&r.coinsRefunded)
+        return send(req,res,200,{ok:true,redemption:r,balance:a.coins,duplicate:true});
+      if(r.status!=='pending')
+        return send(req,res,409,{error:'الاستبدال ده مش معلق ومش قابل للإلغاء من التطبيق',code:'redemption_not_pending',status:r.status});
+      r.status='cancelled';r.updatedAt=new Date().toISOString();
+      if(!r.coinsRefunded){a.coins+=r.coins;r.coinsRefunded=true;}
+      save();
+      return send(req,res,200,{ok:true,redemption:r,balance:a.coins});
+    }
     const rm=p.match(/^\/api\/redeem\/([\w-]+)\/status$/);
-    if(rm&&req.method==='POST'){if(!(await ownerAuthorized(req)))return send(res,401,{error:'unauthorized'});
-      const b=await body(req);const r=db.redemptions.find(x=>x.id===rm[1]);if(!r)return send(res,404,{error:'not found'});
-      const next=b.status||r.status;
-      if(!['pending','approved','done','rejected'].includes(next))return send(res,400,{error:'invalid status'});
-      const allowedR={pending:['pending','approved','done','rejected'],approved:['approved','done'],done:['done'],rejected:['rejected']};
-      if(!(allowedR[r.status]||[]).includes(next))return send(res,409,{error:'invalid status transition'});
-      if(next==='rejected'&&r.status==='pending'&&findAccount(r.phone))findAccount(r.phone).coins+=r.coins;
-      r.status=next;save();return send(res,200,{redemption:r});}
-    if(p==='/api/redemptions'&&req.method==='GET'){if(!(await ownerAuthorized(req)))return send(res,401,{error:'unauthorized'});return send(res,200,{redemptions:db.redemptions});}
-    // صفحة رابط الإحالة العام
+    if(rm&&req.method==='POST'){
+      if(!(await requireOwner(req,res)))return;
+      const b=await body(req);
+      const r=db.redemptions.find(x=>x.id===rm[1]);
+      if(!r)return send(req,res,404,{error:'not found'});
+      const was=r.status,next=b.status||r.status;
+      if(!['pending','approved','done','rejected','cancelled'].includes(next))
+        return send(req,res,400,{error:'invalid status'});
+      // المالك يقدر يلغي معتمدًا (approved->cancelled) مع رد الكوينز مرة واحدة، والنهائية مقفولة.
+      const allowedR={pending:['pending','approved','done','rejected','cancelled'],
+        approved:['approved','done','cancelled'],
+        done:['done'],rejected:['rejected'],cancelled:['cancelled']};
+      if(!(allowedR[was]||[]).includes(next))return send(req,res,409,{error:'invalid status transition'});
+      r.status=next;r.updatedAt=new Date().toISOString();
+      if((next==='rejected'||next==='cancelled')&&(was==='pending'||was==='approved')&&!r.coinsRefunded){
+        const acc=findAccount(r.phone);
+        if(acc){ensureAccountFields(acc);acc.coins+=r.coins;}
+        r.coinsRefunded=true;
+      }
+      save();
+      return send(req,res,200,{redemption:r});
+    }
+    if(p==='/api/redemptions'&&req.method==='GET'){
+      if(!(await requireOwner(req,res)))return;
+      return send(req,res,200,{redemptions:db.redemptions});
+    }
+    // صفحة رابط الإحالة العام: زر تحميل التطبيق يظهر لو APP_DOWNLOAD_URL مضبوط في البيئة.
     const refMatch=p.match(/^\/ref\/([A-Za-z0-9-]+)$/);
     if(refMatch&&req.method==='GET'){
       const code=refMatch[1].toUpperCase();
       const downloadUrl=process.env.APP_DOWNLOAD_URL||'';
-      const validDownload=/^https?:\/\//i.test(downloadUrl);
+      const validDownload=/^https?:\/\/[^\s"'<>]+$/i.test(downloadUrl);
       const downloadButton=validDownload?'<a class="btn" href="'+escapeHtml(downloadUrl)+'">تحميل تطبيق JO Data</a>':'<p class="note">رابط تحميل التطبيق هيظهر هنا قريبًا.</p>';
       const html='<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>JO Data 👑</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(circle at top,#7a0d16,#2b0207 70%);color:#fff;font-family:Arial,sans-serif;padding:20px;box-sizing:border-box}.card{width:min(430px,100%);text-align:center;background:rgba(255,255,255,.08);border:1px solid rgba(255,215,120,.55);border-radius:28px;padding:34px 24px;box-shadow:0 24px 70px rgba(0,0,0,.45)}h1{margin:0 0 8px;color:#ffd778;font-size:42px}p{line-height:1.8;color:#fff4d6}.code{direction:ltr;font-size:28px;font-weight:800;letter-spacing:2px;background:#fff;color:#6d0711;border-radius:16px;padding:14px;margin:20px 0}.btn{display:block;background:linear-gradient(135deg,#ffd778,#c9922e);color:#3a050b;text-decoration:none;font-weight:800;border-radius:16px;padding:16px;margin-top:18px}.note{font-size:14px;opacity:.9}</style></head><body><main class="card"><h1>JO Data 👑</h1><p>أهلًا بيك في JO Data لطلب باقات الإنترنت وكسب الكوينز.</p><p>كود دعوة صاحب الرابط:</p><div class="code">'+escapeHtml(code)+'</div>'+downloadButton+'<p class="note">بعد تثبيت التطبيق وفتحه، استخدم كود الدعوة ده عند التسجيل. مكافأة الدعوة بتظهر معلقة، وبتتفتح بعد إثبات رقمك وإتمام نشاط حقيقي مؤكد أو أول طلب مدفوع مؤكد.</p></main><script>try{localStorage.setItem("joDataReferralCode","'+escapeHtml(code)+'")}catch(e){}</script></body></html>';
-      res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"});return res.end(html);
+      res.writeHead(200,Object.assign({'Content-Type':'text/html; charset=utf-8',
+        'Content-Security-Policy':"default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"},securityHeaders(req)));
+      return res.end(html);
     }
-    if(p==='/admin'){const adminPaths=[path.join(__dirname,'admin.html'),path.join(__dirname,'public','admin.html')];const adminFile=adminPaths.find(f=>fs.existsSync(f));if(!adminFile)return send(res,404,{error:'admin.html not found'});res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"});return res.end(fs.readFileSync(adminFile));}
-    send(res,404,{error:'not found'});
-  }catch(e){console.error(e);send(res,500,{error:'internal error'});}
+    if(p==='/admin'&&req.method==='GET'){
+      const adminPaths=[path.join(__dirname,'admin.html'),path.join(__dirname,'public','admin.html')];
+      const adminFile=adminPaths.find(f=>fs.existsSync(f));
+      if(!adminFile)return send(req,res,404,{error:'admin.html not found'});
+      res.writeHead(200,Object.assign({'Content-Type':'text/html; charset=utf-8',
+        'Content-Security-Policy':"default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"},securityHeaders(req)));
+      return res.end(fs.readFileSync(adminFile));
+    }
+    return send(req,res,404,{error:'not found'});
+  }catch(e){
+    if(e&&e.statusCode)return send(req,res,e.statusCode,{error:e.message});
+    console.error(e);
+    if(!res.headersSent)return send(req,res,500,{error:'internal error'});
+    try{res.end();}catch(_){}
+  }
+});
+// طلب HTTP تالف على مستوى البروتوكول: رد 400 وإغلاق، لا وقوع للسيرفر.
+server.on('clientError',(err,socket)=>{
+  try{socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');}catch(e){}
 });
 server.headersTimeout=15000;server.requestTimeout=30000;
-server.listen(PORT,()=>console.log('JO Data server on port '+PORT));
+server.listen(PORT,()=>console.log('JO Data server on port '+PORT+' (storage: '+storageStatus+')'));

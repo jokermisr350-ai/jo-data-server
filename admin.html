@@ -1,107 +1,691 @@
-<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>لوحة تحكم JO Data 👑</title>
-<meta name="viewport" content="width=device-width,initial-scale=1"><style>*{box-sizing:border-box}body{font-family:sans-serif;background:#2a0209;color:#fff2d9;padding:20px}input,textarea,button{max-width:100%;padding:10px;border-radius:10px;border:1px solid #f2b33d;background:#161e27;color:#fff}button{background:#f2b33d;color:#111;font-weight:bold;cursor:pointer}button:disabled{opacity:.55;cursor:wait}pre{background:#161e27;padding:12px;border-radius:10px;overflow:auto;direction:ltr;text-align:left}textarea{width:100%;height:220px;direction:ltr;text-align:left}.card{background:#3a0712;border:1px solid #f2b33d;border-radius:14px;padding:14px;margin:12px 0}.account{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;background:#161e27;border-radius:12px;padding:12px;margin:8px 0}.phone{direction:ltr;font-weight:bold}.muted{color:#f7d9a0}.ok{color:#7dff9a}.err{color:#ff9a9a}</style></head>
-<body><h1>لوحة تحكم JO Data 👑</h1>
-<p>كلمة سر المالك (OWNER_TOKEN): <input id="tok" type="password" autocomplete="off"> <button id="loadBtn" onclick="loadAll()">عرض الطلبات والاستبدالات والحسابات</button></p>
-<section class="card" aria-labelledby="verifyTitle">
-<h2 id="verifyTitle">إثبات أرقام العملاء</h2>
-<p class="muted">إثبات الرقم وحده لا يفتح كوينز الإحالة؛ تظل معلقة حتى 15 نشاطًا مؤكدًا أو أول طلب مدفوع مؤكد.</p>
-<p><input id="verifyPhone" inputmode="tel" autocomplete="tel" placeholder="رقم العميل: 01xxxxxxxxx" onkeydown="if(event.key==='Enter')verifyPhoneFromInput()"> <button id="verifyBtn" onclick="verifyPhoneFromInput()">إثبات الرقم</button></p>
-<p id="verifyMsg" role="status"></p>
-<h3>حسابات منتظرة إثبات الرقم</h3>
-<div id="pendingAccounts">اضغط عرض الحسابات بعد إدخال كلمة سر المالك.</div>
-</section>
-<h2>الطلبات</h2><pre id="orders">—</pre>
-<h2>طلبات استبدال الكوينز</h2><pre id="reds">—</pre>
-<h2>تحديث الأكواد والباقات والعروض (JSON)</h2>
-<textarea id="cat"></textarea><br><button onclick="saveCat()">حفظ ونشر لكل العملاء</button> <span id="msg"></span>
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>لوحة تحكم JO Data 👑</title>
+<style>
+*{box-sizing:border-box}
+:root{
+  --bg:#2b0207;--bg2:#4a0712;--card:#3d0a16;--card2:#2a1218;--line:#c9922e;
+  --gold:#f2c14e;--gold2:#ffd778;--text:#fff3d6;--muted:#f0d29a;
+  --ok:#2e7d46;--ok-t:#d9ffe2;--danger:#8f1d2c;--danger-t:#ffe1e1;
+  --info:#274b73;--info-t:#e3f0ff;--input:#1c0a10;
+}
+body{margin:0;font-family:system-ui,"Segoe UI",Tahoma,Arial,sans-serif;
+  background:radial-gradient(circle at top,var(--bg2),var(--bg) 72%);color:var(--text);
+  min-height:100vh;padding:16px;line-height:1.6}
+.wrap{max-width:980px;margin:0 auto}
+h1{color:var(--gold2);margin:4px 0 2px;font-size:28px}
+h2{color:var(--gold2);margin:0 0 8px;font-size:21px}
+h3{color:var(--gold2);margin:14px 0 6px;font-size:17px}
+.muted{color:var(--muted)}
+.small{font-size:13px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin:14px 0}
+input,select,textarea{padding:11px 12px;border-radius:10px;border:1px solid var(--line);
+  background:var(--input);color:var(--text);font-size:16px;max-width:100%}
+input:focus,select:focus,textarea:focus,button:focus-visible{outline:3px solid var(--gold2);outline-offset:2px}
+textarea{width:100%;min-height:240px;direction:ltr;text-align:left;font-family:ui-monospace,Consolas,monospace;font-size:13px}
+button{padding:10px 16px;border-radius:10px;border:1px solid var(--line);cursor:pointer;
+  background:linear-gradient(135deg,var(--gold2),var(--gold));color:#3a050b;font-weight:800;font-size:15px}
+button:disabled{opacity:.5;cursor:wait}
+button.ghost{background:var(--card2);color:var(--gold2)}
+button.ok{background:var(--ok);color:var(--ok-t);border-color:#57b878}
+button.danger{background:var(--danger);color:var(--danger-t);border-color:#e0657a}
+button.info{background:var(--info);color:var(--info-t);border-color:#6ea8dd}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.row>*{margin:0}
+.spread{justify-content:space-between}
+nav.tabs{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 4px}
+nav.tabs button{background:var(--card2);color:var(--text)}
+nav.tabs button[aria-selected="true"]{background:linear-gradient(135deg,var(--gold2),var(--gold));color:#3a050b}
+.badge{display:inline-block;min-width:24px;text-align:center;padding:0 7px;border-radius:999px;
+  background:var(--danger);color:#fff;font-size:13px;font-weight:800;margin-inline-start:6px}
+.summary{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0}
+.summary .box{flex:1 1 150px;background:var(--card2);border:1px solid var(--line);border-radius:14px;padding:12px;text-align:center}
+.summary .num{font-size:26px;font-weight:900;color:var(--gold2)}
+.item{background:var(--card2);border:1px solid var(--line);border-radius:14px;padding:14px;margin:10px 0}
+.item .head{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}
+.phone{direction:ltr;unicode-bidi:embed;font-weight:900;font-size:18px;color:#fff}
+.code{direction:ltr;unicode-bidi:embed;font-family:ui-monospace,Consolas,monospace;color:var(--gold2);font-weight:700}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:6px 16px;margin:8px 0}
+.grid .k{color:var(--muted);font-size:13px}
+.grid .v{font-weight:700}
+.status{display:inline-block;padding:2px 12px;border-radius:999px;font-weight:800;font-size:14px;border:1px solid var(--line);background:var(--input);color:var(--gold2)}
+.status.pending{color:#ffe9a8}.status.confirmed,.status.approved{color:#bfe3ff}
+.status.done{color:#9df0b2}.status.cancelled,.status.rejected{color:#ffb3b3}
+.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+#toast{position:sticky;top:10px;z-index:40;border-radius:12px;padding:12px 16px;margin:12px 0;
+  font-weight:800;display:none;border:1px solid var(--line);background:var(--card2)}
+#toast.ok{display:block;background:var(--ok);color:var(--ok-t)}
+#toast.err{display:block;background:var(--danger);color:var(--danger-t)}
+#toast.info{display:block;background:var(--info);color:var(--info-t)}
+.empty{padding:18px;text-align:center;color:var(--muted)}
+details{margin-top:14px;border:1px dashed var(--line);border-radius:12px;padding:10px 14px}
+summary{cursor:pointer;color:var(--muted);font-weight:700}
+pre{background:#12040a;padding:12px;border-radius:10px;overflow:auto;direction:ltr;text-align:left;
+  font-size:12px;max-height:360px;color:#ffe9c4}
+dialog{border:1px solid var(--line);border-radius:16px;background:var(--card);color:var(--text);
+  max-width:min(480px,92vw);padding:20px}
+dialog::backdrop{background:rgba(0,0,0,.65)}
+.warn{border:1px solid #e0657a;background:#4a0d18;border-radius:12px;padding:12px;margin:10px 0}
+.hidden{display:none!important}
+label{font-weight:700}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>لوحة تحكم JO Data 👑</h1>
+  <p class="muted small">لوحة المالك فقط. كلمة السر بتفضل في ذاكرة الصفحة دي بس، ومش بتتخزن ولا بتتبعت لأي مكان غير السيرفر ده نفسه.</p>
+
+  <div id="toast" role="status" aria-live="polite"></div>
+
+  <!-- تسجيل الدخول -->
+  <section id="loginCard" class="card" aria-labelledby="loginTitle">
+    <h2 id="loginTitle">تسجيل دخول المالك</h2>
+    <div class="row">
+      <label for="tok">كلمة سر المالك</label>
+      <input id="tok" type="password" autocomplete="off" placeholder="OWNER_TOKEN">
+      <button id="loginBtn" type="button">دخول وعرض البيانات</button>
+    </div>
+    <p class="muted small">لو قفلت الصفحة أو عملت خروج، كلمة السر بتتمسح من الذاكرة ولازم تكتبها تاني.</p>
+  </section>
+
+  <!-- اللوحة -->
+  <main id="panel" class="hidden">
+    <div class="row spread">
+      <div class="row">
+        <button id="refreshBtn" type="button">🔄 تحديث الآن</button>
+        <label class="small"><input id="autoRefresh" type="checkbox"> تحديث تلقائي كل دقيقة</label>
+      </div>
+      <div class="row">
+        <span id="loadedAt" class="muted small"></span>
+        <button id="logoutBtn" type="button" class="danger">خروج ومسح كلمة السر</button>
+      </div>
+    </div>
+
+    <div class="summary" id="summary"></div>
+
+    <nav class="tabs" role="tablist" aria-label="أقسام اللوحة">
+      <button type="button" role="tab" data-tab="orders" aria-selected="true">الطلبات<span class="badge hidden" id="badgeOrders"></span></button>
+      <button type="button" role="tab" data-tab="reds" aria-selected="false">استبدال الكوينز<span class="badge hidden" id="badgeReds"></span></button>
+      <button type="button" role="tab" data-tab="coinBuy" aria-selected="false">شراء الكوينز</button>
+      <button type="button" role="tab" data-tab="accounts" aria-selected="false">الحسابات وإثبات الرقم<span class="badge hidden" id="badgeAccounts"></span></button>
+      <button type="button" role="tab" data-tab="catalog" aria-selected="false">الكتالوج</button>
+    </nav>
+
+    <!-- الطلبات -->
+    <section id="tab-orders" class="card" aria-labelledby="ordersTitle">
+      <h2 id="ordersTitle">طلبات الباقات</h2>
+      <div class="row">
+        <label for="orderFilter">الحالة</label>
+        <select id="orderFilter">
+          <option value="pending">معلقة (محتاجة قرار)</option>
+          <option value="all">الكل</option>
+          <option value="confirmed">مؤكدة</option>
+          <option value="done">تم تنفيذها</option>
+          <option value="cancelled">ملغية</option>
+          <option value="rejected">مرفوضة</option>
+        </select>
+        <input id="orderSearch" type="search" placeholder="بحث برقم العميل أو كود التتبع">
+      </div>
+      <div id="ordersList"></div>
+      <details><summary>عرض JSON الخام للتشخيص فقط</summary><pre id="ordersRaw">—</pre></details>
+    </section>
+
+    <!-- الاستبدالات -->
+    <section id="tab-reds" class="card hidden" aria-labelledby="redsTitle">
+      <h2 id="redsTitle">طلبات استبدال الكوينز برصيد</h2>
+      <p class="muted small">20 كوينز = 1 جنيه. الرفض بيرجّع الكوينز المحجوزة للعميل تلقائيًا من السيرفر.</p>
+      <div class="row">
+        <label for="redFilter">الحالة</label>
+        <select id="redFilter">
+          <option value="pending">معلقة (محتاجة قرار)</option>
+          <option value="all">الكل</option>
+          <option value="approved">معتمدة</option>
+          <option value="done">تم تنفيذها</option>
+          <option value="cancelled">ملغية</option>
+          <option value="rejected">مرفوضة</option>
+        </select>
+        <input id="redSearch" type="search" placeholder="بحث برقم العميل أو الكود">
+      </div>
+      <div id="redsList"></div>
+      <details><summary>عرض JSON الخام للتشخيص فقط</summary><pre id="redsRaw">—</pre></details>
+    </section>
+
+    <!-- شراء الكوينز -->
+    <section id="tab-coinBuy" class="card hidden" aria-labelledby="coinBuyTitle">
+      <h2 id="coinBuyTitle">طلبات شراء الكوينز</h2>
+      <div class="warn">
+        <strong>القسم ده مش مفعّل لسه:</strong>
+        السيرفر الحالي ما فيهوش مسار لطلبات شراء الكوينز (لا قائمة ولا موافقة/رفض)،
+        فاللوحة مش هتعرض أزرار وهمية. أول ما المسار يضاف للسيرفر، القسم ده يتربط بيه.
+      </div>
+      <p class="muted">ملحوظة: طلبات الباقات المدفوعة بالكوينز بتظهر في قسم «الطلبات» ومكتوب عليها نوع الدفع: كوينز.</p>
+    </section>
+
+    <!-- الحسابات -->
+    <section id="tab-accounts" class="card hidden" aria-labelledby="accountsTitle">
+      <h2 id="accountsTitle">حسابات الكوينز وإثبات الرقم</h2>
+      <p class="muted small">إثبات الرقم وحده لا يفتح كوينز الإحالة؛ تظل معلقة حتى 15 نشاطًا مؤكدًا أو أول طلب مدفوع مؤكد.</p>
+      <h3>إثبات رقم يدويًا</h3>
+      <div class="row">
+        <input id="verifyPhone" inputmode="tel" autocomplete="off" placeholder="رقم العميل: 01xxxxxxxxx">
+        <button id="verifyBtn" type="button" class="ok">إثبات الرقم</button>
+      </div>
+      <h3>إعادة ربط جهاز عميل</h3>
+      <p class="muted small">لو العميل غيّر موبايله: اكتب رقمه، وسيب خانة الجهاز الجديد فاضية لو عايز تفك الربط بس عشان يسجّل من جهازه الجديد، أو اكتب معرّف الجهاز الجديد لو معاك. الزر ده بيحتاج نسخة السيرفر الجديدة؛ لو السيرفر القديم رفض، هيظهر خطأ واضح ومش هيتغير حاجة.</p>
+      <div class="row">
+        <input id="rebindPhone" inputmode="tel" autocomplete="off" placeholder="رقم العميل: 01xxxxxxxxx">
+        <input id="rebindDevice" autocomplete="off" placeholder="معرّف الجهاز الجديد (اختياري)">
+        <button id="rebindBtn" type="button" class="info">إعادة ربط الجهاز</button>
+      </div>
+      <h3>الحسابات</h3>
+      <div class="row">
+        <label for="accFilter">العرض</label>
+        <select id="accFilter">
+          <option value="unverified">منتظرة إثبات الرقم</option>
+          <option value="all">الكل</option>
+          <option value="verified">مثبتة الرقم</option>
+        </select>
+        <input id="accSearch" type="search" placeholder="بحث برقم العميل أو الاسم">
+      </div>
+      <div id="accountsList"></div>
+      <details><summary>عرض JSON الخام للتشخيص فقط</summary><pre id="accountsRaw">—</pre></details>
+    </section>
+
+    <!-- الكتالوج -->
+    <section id="tab-catalog" class="card hidden" aria-labelledby="catalogTitle">
+      <h2 id="catalogTitle">نشر الكتالوج (باقات وعروض وأكواد)</h2>
+      <div class="warn"><strong>تحذير:</strong> النشر بيبدّل الكتالوج عند كل العملاء فورًا. راجع الفحص قبل النشر، وما تنشرش لو ظهر أي خطأ.</div>
+      <p class="muted small" id="catalogMeta">لسه ما اتحمّلش الكتالوج الحالي.</p>
+      <textarea id="cat" spellcheck="false" aria-label="JSON الكتالوج"></textarea>
+      <div class="row" style="margin-top:10px">
+        <button id="catReloadBtn" type="button" class="ghost">تحميل الكتالوج الحالي من السيرفر</button>
+        <button id="catCheckBtn" type="button" class="info">فحص قبل النشر</button>
+        <button id="catPublishBtn" type="button" class="danger">حفظ ونشر لكل العملاء</button>
+      </div>
+      <p id="catMsg" role="status"></p>
+    </section>
+  </main>
+</div>
+
+<!-- تأكيد قبل أي إجراء -->
+<dialog id="confirmDlg" aria-labelledby="confirmTitle">
+  <h2 id="confirmTitle">تأكيد</h2>
+  <div id="confirmBody"></div>
+  <div class="row" style="margin-top:16px">
+    <button id="confirmYes" type="button">أيوه، نفّذ</button>
+    <button id="confirmNo" type="button" class="ghost">لأ، ارجع</button>
+  </div>
+</dialog>
+
 <script>
-const H=()=>({Authorization:'Bearer '+document.getElementById('tok').value.trim(),'Content-Type':'application/json'});
+'use strict';
+/* ===== الحالة: التوكن في ذاكرة الصفحة فقط، ولا يُخزَّن في المتصفح إطلاقًا ===== */
+var state={token:'',orders:[],redemptions:[],accounts:[],busy:false,catalogDirty:false};
+var CARRIERS={vodafone:'فودافون',etisalat:'اتصالات',orange:'أورانج',we:'WE'};
+var STATUS={pending:'معلق ⏳',confirmed:'مؤكد ✅',approved:'معتمد ✅',done:'تم التنفيذ ✔️',cancelled:'ملغي ❌',rejected:'مرفوض ❌'};
+
+function $(id){return document.getElementById(id);}
+function el(tag,cls,text){var n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=String(text);return n;}
+function toast(msg,kind){
+  var t=$('toast');t.textContent=msg;t.className=kind||'info';
+  if(kind==='ok')setTimeout(function(){if(t.textContent===msg){t.className='';t.style.display='none';}},6000);
+  t.style.display='block';
+}
+function fmtTime(iso){
+  var d=new Date(iso);if(isNaN(d))return String(iso||'—');
+  try{return new Intl.DateTimeFormat('ar-EG',{timeZone:'Africa/Cairo',dateStyle:'medium',timeStyle:'short'}).format(d);}
+  catch(e){return d.toLocaleString();}
+}
+function money(v){var n=Number(v);return isFinite(n)?n.toLocaleString('ar-EG')+' جنيه':String(v==null?'—':v);}
 function normalizePhone(value){
-  let x=String(value||'').trim()
-    .replace(/[٠-٩]/g,d=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
-    .replace(/[۰-۹]/g,d=>String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+  var x=String(value||'').trim()
+    .replace(/[٠-٩]/g,function(d){return String('٠١٢٣٤٥٦٧٨٩'.indexOf(d));})
+    .replace(/[۰-۹]/g,function(d){return String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d));})
     .replace(/[\s\-()]/g,'');
-  if(x.startsWith('+20'))x='0'+x.slice(3);
-  else if(x.startsWith('0020'))x='0'+x.slice(4);
+  if(x.indexOf('+20')===0)x='0'+x.slice(3);
+  else if(x.indexOf('0020')===0)x='0'+x.slice(4);
   else if(/^20\d{10}$/.test(x))x='0'+x.slice(2);
   else if(/^1\d{9}$/.test(x))x='0'+x;
   return /^01\d{9}$/.test(x)?x:'';
 }
-const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let verifying=false;
-function setVerifyMsg(text,ok){
-  const el=document.getElementById('verifyMsg');
-  el.textContent=text;
-  el.className=ok?'ok':'err';
+
+/* ===== الاتصال بالسيرفر نفسه فقط (مسارات نسبية) ===== */
+function api(path,opts){
+  opts=opts||{};
+  var headers={'Authorization':'Bearer '+state.token};
+  if(opts.body!=null)headers['Content-Type']='application/json';
+  return fetch(path,{method:opts.method||'GET',headers:headers,
+    body:opts.body!=null?(typeof opts.body==='string'?opts.body:JSON.stringify(opts.body)):undefined,
+    cache:'no-store',credentials:'same-origin'})
+  .then(function(r){
+    return r.json().catch(function(){return {};}).then(function(data){
+      return {ok:r.ok,status:r.status,data:data};
+    });
+  });
 }
-async function loadAccounts(){
-  const box=document.getElementById('pendingAccounts');
-  let r,data;
-  try{
-    r=await fetch('/api/accounts',{headers:H()});
-    data=await r.json().catch(()=>({}));
-  }catch(e){box.textContent='تعذر الاتصال بالسيرفر لعرض الحسابات، حاول مرة أخرى.';return false;}
-  if(!r.ok){box.textContent='تعذر عرض الحسابات: تأكد من كلمة سر المالك.';return false;}
-  const pending=(data.accounts||[]).filter(a=>!a.phoneVerified);
-  if(!pending.length){box.textContent='لا توجد حسابات منتظرة إثبات الرقم.';return true;}
-  box.innerHTML=pending.map(a=>'<div class="account"><span><span class="phone">'+esc(a.phone)+'</span>'+(a.name?' — '+esc(a.name):'')+'<br><span class="muted">كوينز معلقة: '+esc(a.pendingCoins||0)+' · نشاط مؤكد: '+esc(a.confirmedActivity||0)+'</span></span><button data-verify-phone="'+esc(a.phone)+'" onclick="verifyPhone(this.dataset.verifyPhone,this)">إثبات الرقم</button></div>').join('');
-  return true;
+function errText(res,what){
+  if(res.status===401)return 'كلمة سر المالك غلط أو انتهت — اعمل خروج وادخل تاني.';
+  if(res.status===404)return what+' مش موجود على السيرفر (ممكن يكون اتحذف أو المسار لسه ما اتضافش في نسخة السيرفر الحالية).';
+  if(res.status===409)return 'السيرفر رفض تغيير الحالة ده من الحالة الحالية. حدّث الصفحة وشوف الحالة الجديدة قبل ما تحاول تاني.';
+  if(res.status===400)return 'السيرفر رفض الطلب (بيانات أو حالة غير صالحة). ما اتغيرش حاجة.';
+  if(res.status===429)return 'محاولات كتير في وقت قصير — استنى شوية وحاول تاني.';
+  return 'حصل خطأ من السيرفر (كود '+res.status+'). ما تفترضش إن الإجراء نجح — حدّث وشوف الحالة.';
 }
-async function loadAll(){
-  const btn=document.getElementById('loadBtn');
-  btn.disabled=true;
-  try{
-    if(!document.getElementById('tok').value.trim()){setVerifyMsg('اكتب كلمة سر المالك أولًا.',false);return;}
-    const ordersRes=await fetch('/api/orders',{headers:H()});
-    const redsRes=await fetch('/api/redemptions',{headers:H()});
-    if(!ordersRes.ok||!redsRes.ok){
-      document.getElementById('orders').textContent='تعذر العرض: تأكد من كلمة سر المالك.';
-      document.getElementById('reds').textContent='تعذر العرض: تأكد من كلمة سر المالك.';
-      await loadAccounts();
-      return;
+
+/* ===== تأكيد قبل الإجراءات المالية/النهائية ===== */
+var confirmResolve=null;
+function confirmAction(title,lines,yesLabel,danger){
+  return new Promise(function(resolve){
+    confirmResolve=resolve;
+    $('confirmTitle').textContent=title;
+    var body=$('confirmBody');body.replaceChildren();
+    lines.forEach(function(line){body.appendChild(el('p',null,line));});
+    var yes=$('confirmYes');yes.textContent=yesLabel||'أيوه، نفّذ';
+    yes.className=danger?'danger':'ok';
+    var dlg=$('confirmDlg');
+    if(typeof dlg.showModal==='function')dlg.showModal();
+    else resolve(window.confirm(title+'\n'+lines.join('\n')));
+    yes.focus();
+  });
+}
+function closeConfirm(v){
+  var dlg=$('confirmDlg');if(dlg.open)dlg.close();
+  if(confirmResolve){var r=confirmResolve;confirmResolve=null;r(v);}
+}
+$('confirmYes').addEventListener('click',function(){closeConfirm(true);});
+$('confirmNo').addEventListener('click',function(){closeConfirm(false);});
+$('confirmDlg').addEventListener('cancel',function(){closeConfirm(false);});
+
+/* منع النقر المزدوج أثناء أي تنفيذ */
+function setBusy(on){
+  state.busy=on;
+  document.querySelectorAll('#panel button, #loginBtn').forEach(function(b){b.disabled=on;});
+}
+function runAction(fn){
+  if(state.busy)return Promise.resolve();
+  setBusy(true);
+  return Promise.resolve().then(fn).catch(function(){
+    toast('تعذر الاتصال بالسيرفر — ما تفترضش إن الإجراء نجح. حدّث وشوف الحالة.','err');
+  }).then(function(){setBusy(false);});
+}
+
+/* ===== تحميل البيانات ===== */
+function loadAll(silent){
+  return Promise.all([api('/api/orders'),api('/api/redemptions'),api('/api/accounts')])
+  .then(function(rs){
+    var bad=rs.filter(function(r){return !r.ok;})[0];
+    if(bad){toast(errText(bad,'البيانات'),'err');return false;}
+    state.orders=Array.isArray(rs[0].data.orders)?rs[0].data.orders:[];
+    state.redemptions=Array.isArray(rs[1].data.redemptions)?rs[1].data.redemptions:[];
+    state.accounts=Array.isArray(rs[2].data.accounts)?rs[2].data.accounts:[];
+    $('ordersRaw').textContent=JSON.stringify(rs[0].data,null,2);
+    $('redsRaw').textContent=JSON.stringify(rs[1].data,null,2);
+    $('accountsRaw').textContent=JSON.stringify(rs[2].data,null,2);
+    $('loadedAt').textContent='آخر تحديث: '+fmtTime(new Date().toISOString());
+    renderAll();
+    if(!silent)toast('اتحدثت البيانات ✓','ok');
+    return true;
+  });
+}
+function renderAll(){renderSummary();renderOrders();renderReds();renderAccounts();}
+function setBadge(id,n){var b=$(id);b.textContent=n;b.classList.toggle('hidden',!n);}
+function renderSummary(){
+  var po=state.orders.filter(function(o){return o.status==='pending';}).length;
+  var pr=state.redemptions.filter(function(r){return r.status==='pending';}).length;
+  var ua=state.accounts.filter(function(a){return !a.phoneVerified;}).length;
+  setBadge('badgeOrders',po);setBadge('badgeReds',pr);setBadge('badgeAccounts',ua);
+  var s=$('summary');s.replaceChildren();
+  [[po,'طلب معلق'],[pr,'استبدال معلق'],[ua,'حساب منتظر إثبات'],[state.accounts.length,'حساب مسجل']]
+  .forEach(function(pair){
+    var box=el('div','box');box.appendChild(el('div','num',pair[0]));box.appendChild(el('div','muted small',pair[1]));s.appendChild(box);
+  });
+}
+function field(grid,k,v,cls){
+  var d=el('div');d.appendChild(el('div','k',k));
+  var val=el('div','v'+(cls?' '+cls:''),v==null||v===''?'—':v);d.appendChild(val);grid.appendChild(d);
+}
+function statusPill(st){return el('span','status '+(st||''),STATUS[st]||st||'—');}
+function actionBtn(label,cls,fn){
+  var b=el('button',cls,label);b.type='button';
+  b.addEventListener('click',function(){fn();});return b;
+}
+function matchesSearch(q,item){
+  if(!q)return true;q=q.trim().toLowerCase();
+  return [item.phone,item.id,item.name].some(function(v){return String(v||'').toLowerCase().indexOf(q)>=0;});
+}
+
+/* ===== الطلبات ===== */
+function orderSummaryLines(o,verb){
+  var lines=['الإجراء: '+verb,
+    'رقم العميل: '+(o.phone||'—'),
+    'الباقة: '+(o.bundle||'—')+' ('+(CARRIERS[String(o.carrier||'').toLowerCase()]||o.carrier||'—')+')',
+    'المبلغ: '+money(o.price),
+    'نوع الدفع: '+(o.payWith==='coins'?('كوينز ('+(o.coinsHeld||0)+' كوينز محجوزة)'):'نقدي/تحويل'),
+    'كود التتبع: '+(o.id||'—'),
+    'الحالة الحالية: '+(STATUS[o.status]||o.status||'—')];
+  if(o.payWith==='coins')lines.push('ملحوظة: إلغاء/رفض طلب الكوينز بيرجّع الكوينز المحجوزة للعميل مرة واحدة.');
+  return lines;
+}
+function changeOrderStatus(o,next,verb,danger){
+  return confirmAction('تأكيد: '+verb,orderSummaryLines(o,verb),'أيوه، '+verb,danger).then(function(yes){
+    if(!yes)return;
+    return runAction(function(){
+      return api('/api/orders/'+encodeURIComponent(o.id)+'/status',{method:'POST',body:{status:next}})
+      .then(function(res){
+        if(res.ok){toast('تم '+verb+' للطلب '+(o.id||'')+' بنجاح ✓','ok');return loadAll(true);}
+        if(next==='cancelled'&&o.status==='confirmed')
+          toast('السيرفر الحالي رفض إلغاء الطلب المؤكد — غالبًا نسخة السيرفر الجديدة اللي بتسمح بإلغاء المؤكد لسه ما اترفعتش. ما اتغيرش حاجة في الطلب.','err');
+        else toast(errText(res,'الطلب'),'err');
+        return loadAll(true);
+      });
+    });
+  });
+}
+function renderOrders(){
+  var f=$('orderFilter').value,q=$('orderSearch').value;
+  var list=state.orders.filter(function(o){
+    return (f==='all'||o.status===f)&&matchesSearch(q,o);
+  });
+  var box=$('ordersList');box.replaceChildren();
+  if(!list.length){box.appendChild(el('div','empty','لا توجد طلبات مطابقة للفلتر ده.'));return;}
+  list.forEach(function(o){
+    var card=el('article','item');
+    var head=el('div','head');
+    var left=el('span');left.appendChild(el('span','phone',o.phone||'—'));
+    left.appendChild(document.createTextNode('  '));left.appendChild(el('span','code',o.id||''));
+    head.appendChild(left);head.appendChild(statusPill(o.status));card.appendChild(head);
+    var g=el('div','grid');
+    field(g,'الشركة',CARRIERS[String(o.carrier||'').toLowerCase()]||o.carrier);
+    field(g,'الباقة',o.bundle);
+    field(g,'السعر',money(o.price));
+    field(g,'نوع الدفع',o.payWith==='coins'?('كوينز ('+(o.coinsHeld||0)+' محجوزة'+(o.coinsRefunded?' — رجعت للعميل':'')+')'):'نقدي/تحويل');
+    field(g,'وقت الطلب',fmtTime(o.createdAt));
+    field(g,'كود التتبع',o.id,'code');
+    card.appendChild(g);
+    var acts=el('div','actions');
+    if(o.status==='pending'){
+      acts.appendChild(actionBtn('✅ تأكيد الطلب','ok',function(){changeOrderStatus(o,'confirmed','تأكيد الطلب',false);}));
+      acts.appendChild(actionBtn('✔️ تم التنفيذ','info',function(){changeOrderStatus(o,'done','تعليم الطلب كمنفذ',false);}));
+      acts.appendChild(actionBtn('❌ إلغاء الطلب','danger',function(){changeOrderStatus(o,'cancelled','إلغاء الطلب',true);}));
+      acts.appendChild(actionBtn('🚫 رفض الطلب','ghost',function(){changeOrderStatus(o,'rejected','رفض الطلب',true);}));
+    }else if(o.status==='confirmed'){
+      acts.appendChild(actionBtn('✔️ تم التنفيذ','info',function(){changeOrderStatus(o,'done','تعليم الطلب كمنفذ',false);}));
+      acts.appendChild(actionBtn('❌ إلغاء الطلب المؤكد','danger',function(){changeOrderStatus(o,'cancelled','إلغاء الطلب المؤكد',true);}));
     }
-    document.getElementById('orders').textContent=JSON.stringify(await ordersRes.json(),null,2);
-    document.getElementById('reds').textContent=JSON.stringify(await redsRes.json(),null,2);
-    await loadAccounts();
-  }catch(e){
-    setVerifyMsg('تعذر تحميل البيانات، حاول مرة أخرى.',false);
-  }finally{btn.disabled=false;}
+    if(acts.children.length)card.appendChild(acts);
+    box.appendChild(card);
+  });
 }
-async function verifyPhone(phone,btn){
-  const rawPhone=String(phone||'').trim();
-  phone=normalizePhone(rawPhone);
-  if(!rawPhone){setVerifyMsg('اكتب رقم العميل أولًا.',false);return;}
-  if(!phone){setVerifyMsg('الرقم غير صحيح: اكتب رقم موبايل مصري من 11 رقمًا يبدأ بـ01.',false);return;}
-  if(!document.getElementById('tok').value.trim()){setVerifyMsg('اكتب كلمة سر المالك أولًا.',false);return;}
-  if(verifying)return;
-  verifying=true;
-  const buttons=[...document.querySelectorAll('#verifyBtn,[data-verify-phone]')];
-  buttons.forEach(b=>b.disabled=true);
-  setVerifyMsg('جاري إثبات الرقم…',true);
-  try{
-    const r=await fetch('/api/accounts/'+encodeURIComponent(phone)+'/verify',{method:'POST',headers:H(),body:'{}'});
-    const data=await r.json().catch(()=>({}));
-    if(!r.ok){
-      setVerifyMsg(r.status===404?'الرقم غير مسجل في التطبيق.':'تعذر إثبات الرقم: تأكد من كلمة سر المالك.',false);
-      return;
+
+/* ===== الاستبدالات ===== */
+function redSummaryLines(r,verb){
+  return ['الإجراء: '+verb,'رقم العميل: '+(r.phone||'—'),
+    'الكوينز: '+(r.coins||0)+' كوينز','المبلغ: '+money(r.egp),
+    'الكود: '+(r.id||'—'),'الحالة الحالية: '+(STATUS[r.status]||r.status||'—')];
+}
+function changeRedStatus(r,next,verb,danger,extraLine){
+  var lines=redSummaryLines(r,verb);if(extraLine)lines.push(extraLine);
+  return confirmAction('تأكيد: '+verb,lines,'أيوه، '+verb,danger).then(function(yes){
+    if(!yes)return;
+    return runAction(function(){
+      return api('/api/redeem/'+encodeURIComponent(r.id)+'/status',{method:'POST',body:{status:next}})
+      .then(function(res){
+        if(res.ok){toast('تم '+verb+' للاستبدال '+(r.id||'')+' بنجاح ✓','ok');return loadAll(true);}
+        if(next==='cancelled'&&r.status==='approved')
+          toast('السيرفر الحالي رفض إلغاء الاستبدال المعتمد — غالبًا نسخة السيرفر الجديدة اللي بتسمح بالإلغاء ورجوع الكوينز لسه ما اترفعتش. ما اتغيرش حاجة، والكوينز لسه محجوزة.','err');
+        else toast(errText(res,'الاستبدال'),'err');
+        return loadAll(true);
+      });
+    });
+  });
+}
+function renderReds(){
+  var f=$('redFilter').value,q=$('redSearch').value;
+  var list=state.redemptions.filter(function(r){
+    return (f==='all'||r.status===f)&&matchesSearch(q,r);
+  });
+  var box=$('redsList');box.replaceChildren();
+  if(!list.length){box.appendChild(el('div','empty','لا توجد طلبات استبدال مطابقة للفلتر ده.'));return;}
+  list.forEach(function(r){
+    var card=el('article','item');
+    var head=el('div','head');
+    var left=el('span');left.appendChild(el('span','phone',r.phone||'—'));
+    left.appendChild(document.createTextNode('  '));left.appendChild(el('span','code',r.id||''));
+    head.appendChild(left);head.appendChild(statusPill(r.status));card.appendChild(head);
+    var g=el('div','grid');
+    field(g,'الكوينز',(r.coins||0)+' كوينز');
+    field(g,'المبلغ',money(r.egp));
+    field(g,'وقت الطلب',fmtTime(r.createdAt));
+    field(g,'الكود',r.id,'code');
+    card.appendChild(g);
+    var acts=el('div','actions');
+    if(r.status==='pending'){
+      acts.appendChild(actionBtn('✅ موافقة','ok',function(){changeRedStatus(r,'approved','الموافقة على الاستبدال',false,'بعد الموافقة اشحن الرصيد للعميل ثم علّمه «تم التنفيذ».');}));
+      acts.appendChild(actionBtn('✔️ تم التنفيذ','info',function(){changeRedStatus(r,'done','تعليم الاستبدال كمنفذ',false,'اتأكد إن الرصيد وصل للعميل فعلًا قبل التعليم.');}));
+      acts.appendChild(actionBtn('🚫 رفض (ترجع الكوينز)','danger',function(){changeRedStatus(r,'rejected','رفض الاستبدال',true,'الكوينز المحجوزة هترجع لرصيد العميل تلقائيًا.');}));
+    }else if(r.status==='approved'){
+      acts.appendChild(actionBtn('✔️ تم التنفيذ','info',function(){changeRedStatus(r,'done','تعليم الاستبدال كمنفذ',false,'اتأكد إن الرصيد وصل للعميل فعلًا قبل التعليم.');}));
+      acts.appendChild(actionBtn('❌ إلغاء الاستبدال المعتمد','danger',function(){changeRedStatus(r,'cancelled','إلغاء الاستبدال المعتمد',true,'الإلغاء ده بيحتاج نسخة السيرفر الجديدة، وهي اللي بترجّع الكوينز للعميل. لو السيرفر القديم رفض، ما هيتغيرش حاجة.');}));
     }
-    setVerifyMsg(data.alreadyVerified?'الرقم مثبت بالفعل ✓ لم تتغير أي كوينز.':'تم إثبات الرقم بنجاح ✓ كوينز الإحالة تظل معلقة حتى شرط الفتح.',true);
-    document.getElementById('verifyPhone').value='';
-    const refreshed=await loadAccounts();
-    if(!refreshed)setVerifyMsg((data.alreadyVerified?'الرقم مثبت بالفعل ✓':'تم إثبات الرقم بنجاح ✓')+' لكن تعذر تحديث قائمة الحسابات الآن.',true);
-  }catch(e){
-    setVerifyMsg('تعذر الاتصال بالسيرفر، حاول مرة أخرى.',false);
-  }finally{
-    verifying=false;
-    buttons.forEach(b=>b.disabled=false);
+    if(acts.children.length)card.appendChild(acts);
+    box.appendChild(card);
+  });
+}
+
+/* ===== الحسابات: إثبات رقم + إعادة ربط جهاز ===== */
+function verifyPhone(raw){
+  var phone=normalizePhone(raw);
+  if(!String(raw||'').trim()){toast('اكتب رقم العميل أولًا.','err');return;}
+  if(!phone){toast('الرقم غير صحيح: اكتب رقم موبايل مصري من 11 رقمًا يبدأ بـ01.','err');return;}
+  return confirmAction('تأكيد إثبات الرقم',
+    ['رقم العميل: '+phone,'إثبات الرقم وحده لا يفتح كوينز الإحالة؛ تظل معلقة حتى شرط الفتح.'],
+    'أيوه، اثبت الرقم',false).then(function(yes){
+    if(!yes)return;
+    return runAction(function(){
+      return api('/api/accounts/'+encodeURIComponent(phone)+'/verify',{method:'POST',body:{}})
+      .then(function(res){
+        if(res.ok){
+          toast(res.data.alreadyVerified?'الرقم مثبت بالفعل ✓ لم تتغير أي كوينز.':'تم إثبات الرقم بنجاح ✓ كوينز الإحالة تظل معلقة حتى شرط الفتح.','ok');
+          $('verifyPhone').value='';return loadAll(true);
+        }
+        toast(res.status===404?'الرقم غير مسجل في التطبيق.':errText(res,'الحساب'),'err');
+      });
+    });
+  });
+}
+function rebindDevice(rawPhone,rawDevice){
+  var phone=normalizePhone(rawPhone);
+  var deviceId=String(rawDevice||'').trim();
+  if(!String(rawPhone||'').trim()){toast('اكتب رقم العميل أولًا.','err');return;}
+  if(!phone){toast('الرقم غير صحيح: اكتب رقم موبايل مصري من 11 رقمًا يبدأ بـ01.','err');return;}
+  var lines=['رقم العميل: '+phone,
+    deviceId?('معرّف الجهاز الجديد: '+deviceId):'من غير معرّف جهاز جديد: فك ربط الجهاز الحالي عشان العميل يسجّل من جهازه الجديد.',
+    'اتأكد من هوية العميل قبل فك الربط، لأن أي حد معاه الرقم ممكن يسجّل بعده.'];
+  return confirmAction('تأكيد إعادة ربط الجهاز',lines,'أيوه، أعد الربط',true).then(function(yes){
+    if(!yes)return;
+    return runAction(function(){
+      var payload={phone:phone};
+      if(deviceId){payload.deviceId=deviceId;payload.newDeviceId=deviceId;}
+      return api('/api/owner/rebind-device',{method:'POST',body:payload})
+      .then(function(res){
+        if(res.ok){toast('تمت إعادة ربط جهاز العميل '+phone+' بنجاح ✓','ok');
+          $('rebindPhone').value='';$('rebindDevice').value='';return loadAll(true);}
+        if(res.status===404)
+          toast('السيرفر الحالي ما فيهوش مسار إعادة ربط الجهاز لسه — غالبًا نسخة السيرفر الجديدة ما اترفعتش. ما اتغيرش حاجة في حساب العميل.','err');
+        else toast(errText(res,'الحساب'),'err');
+      });
+    });
+  });
+}
+function renderAccounts(){
+  var f=$('accFilter').value,q=$('accSearch').value;
+  var list=state.accounts.filter(function(a){
+    var pass=f==='all'||(f==='verified'?!!a.phoneVerified:!a.phoneVerified);
+    return pass&&matchesSearch(q,a);
+  });
+  var box=$('accountsList');box.replaceChildren();
+  if(!list.length){box.appendChild(el('div','empty','لا توجد حسابات مطابقة للفلتر ده.'));return;}
+  list.forEach(function(a){
+    var card=el('article','item');
+    var head=el('div','head');
+    var left=el('span');left.appendChild(el('span','phone',a.phone||'—'));
+    if(a.name)left.appendChild(document.createTextNode(' — '+a.name));
+    head.appendChild(left);
+    head.appendChild(el('span','status '+(a.phoneVerified?'done':'pending'),
+      a.phoneVerified?'الرقم مثبت ✅':'منتظر إثبات الرقم ⏳'));
+    card.appendChild(head);
+    var g=el('div','grid');
+    field(g,'الكوينز المتاحة',a.coins||0);
+    field(g,'كوينز معلقة',a.pendingCoins||0);
+    field(g,'نشاط مؤكد',a.confirmedActivity||0);
+    field(g,'إحالات',a.referrals||0);
+    field(g,'تاريخ التسجيل',fmtTime(a.createdAt));
+    card.appendChild(g);
+    var acts=el('div','actions');
+    if(!a.phoneVerified)
+      acts.appendChild(actionBtn('✅ إثبات الرقم','ok',function(){verifyPhone(a.phone);}));
+    acts.appendChild(actionBtn('📱 إعادة ربط جهاز','info',function(){
+      $('rebindPhone').value=a.phone||'';$('rebindDevice').value='';
+      $('rebindPhone').scrollIntoView({behavior:'smooth',block:'center'});
+      toast('اكتب معرّف الجهاز الجديد لو معاك، أو سيبه فاضي لفك الربط، ثم اضغط «إعادة ربط الجهاز».','info');
+    }));
+    card.appendChild(acts);
+    box.appendChild(card);
+  });
+}
+
+/* ===== الكتالوج: فحص عميل قبل النشر ===== */
+function validateCatalog(text){
+  var errors=[],obj=null;
+  try{obj=JSON.parse(text);}catch(e){return {ok:false,errors:['JSON غير صالح: '+e.message],obj:null,counts:null};}
+  if(!obj||typeof obj!=='object'||Array.isArray(obj))errors.push('الكتالوج لازم يكون كائن JSON.');
+  var carriers=(obj&&obj.carriers)||null;
+  if(!carriers||typeof carriers!=='object'||Array.isArray(carriers))
+    errors.push('ناقص قسم carriers — غالبًا اللصق اتقطع، انسخ الملف كله وحاول تاني.');
+  var counts={},total=0;
+  ['vodafone','etisalat','orange','we'].forEach(function(k){
+    var car=carriers&&carriers[k];
+    if(!car||typeof car!=='object'){errors.push('شركة '+(CARRIERS[k]||k)+' ('+k+') غير موجودة — غالبًا اللصق اتقطع.');counts[k]=0;return;}
+    if(!Array.isArray(car.bundles)||!car.bundles.length){
+      errors.push('باقات '+(CARRIERS[k]||k)+' فاضية — غالبًا اللصق اتقطع.');counts[k]=0;return;}
+    counts[k]=car.bundles.length;total+=car.bundles.length;
+    car.bundles.forEach(function(b,i){
+      if(!b||typeof b!=='object'){errors.push('باقة رقم '+(i+1)+' في '+(CARRIERS[k]||k)+' غير صالحة.');return;}
+      if(!String(b.name||'').trim())errors.push('باقة من غير اسم في '+(CARRIERS[k]||k)+' (رقم '+(i+1)+').');
+      var p=Number(b.price);
+      if(!isFinite(p)||p<=0)errors.push('سعر غير موجب لباقة «'+String(b.name||i+1)+'» في '+(CARRIERS[k]||k)+': '+String(b.price));
+    });
+  });
+  return {ok:!errors.length,errors:errors,obj:obj,counts:counts,total:total};
+}
+function catalogSummary(v){
+  return 'فودافون: '+v.counts.vodafone+' · اتصالات: '+v.counts.etisalat+
+    ' · أورانج: '+v.counts.orange+' · WE: '+v.counts.we+' · الإجمالي: '+v.total+' باقة';
+}
+function loadCatalog(){
+  return fetch('/api/catalog',{cache:'no-store'}).then(function(r){return r.json();})
+  .then(function(c){
+    $('cat').value=JSON.stringify(c,null,2);state.catalogDirty=false;
+    $('catalogMeta').textContent='الكتالوج الحالي على السيرفر: نسخة '+(c.version==null?'—':c.version)+
+      (c.updatedAt?' · آخر تحديث '+fmtTime(c.updatedAt):'');
+  }).catch(function(){toast('تعذر تحميل الكتالوج الحالي من السيرفر.','err');});
+}
+function checkCatalog(showOk){
+  var v=validateCatalog($('cat').value);
+  var msg=$('catMsg');msg.replaceChildren();
+  if(v.ok){
+    msg.appendChild(el('span',null,'✅ الفحص سليم: '+catalogSummary(v)+'، وكل الأسعار موجبة.'));
+    if(showOk)toast('فحص الكتالوج سليم ✓ '+catalogSummary(v),'ok');
+  }else{
+    msg.appendChild(el('strong',null,'❌ ما تنشرش — فيه '+v.errors.length+' مشكلة:'));
+    var ul=el('ul');
+    v.errors.slice(0,20).forEach(function(e){ul.appendChild(el('li',null,e));});
+    if(v.errors.length>20)ul.appendChild(el('li',null,'…و'+(v.errors.length-20)+' مشكلة تانية.'));
+    msg.appendChild(ul);
+    toast('فحص الكتالوج فشل — ما تنشرش قبل إصلاح المشاكل.','err');
   }
+  return v;
 }
-function verifyPhoneFromInput(){
-  verifyPhone(document.getElementById('verifyPhone').value,document.getElementById('verifyBtn'));
+function publishCatalog(){
+  var v=checkCatalog(false);
+  if(!v.ok)return;
+  return confirmAction('⚠️ تأكيد نشر الكتالوج لكل العملاء',
+    [catalogSummary(v),
+     'النشر بيبدّل الكتالوج عند كل العملاء فورًا وبيزوّد رقم النسخة.',
+     'اتأكد إن الأسعار والأكواد صح قبل النشر.'],
+    'أيوه، انشر لكل العملاء',true).then(function(yes){
+    if(!yes)return;
+    return runAction(function(){
+      return api('/api/catalog',{method:'PUT',body:$('cat').value})
+      .then(function(res){
+        if(res.ok){
+          state.catalogDirty=false;
+          toast('اتنشر الكتالوج بنجاح ✓ النسخة الجديدة: '+(res.data.version==null?'—':res.data.version),'ok');
+          return loadCatalog();
+        }
+        toast('السيرفر رفض النشر: '+String(res.data.error||errText(res,'الكتالوج'))+' — الكتالوج القديم لسه شغال.','err');
+      });
+    });
+  });
 }
-fetch('/api/catalog').then(r=>r.json()).then(c=>document.getElementById('cat').value=JSON.stringify(c,null,2));
-async function saveCat(){
-  const r=await fetch('/api/catalog',{method:'PUT',headers:H(),body:document.getElementById('cat').value});
-  document.getElementById('msg').textContent=r.ok?'اتنشر ✓':'خطأ: تأكد من كلمة السر';
+
+/* ===== الدخول والخروج والتبويبات ===== */
+function login(){
+  var tok=$('tok').value.trim();
+  if(!tok){toast('اكتب كلمة سر المالك أولًا.','err');return;}
+  state.token=tok;
+  return runAction(function(){
+    return loadAll(true).then(function(ok){
+      if(!ok){state.token='';return;}
+      $('tok').value='';
+      $('loginCard').classList.add('hidden');
+      $('panel').classList.remove('hidden');
+      toast('أهلًا بيك يا مالك JO Data 👑 اتحمّلت البيانات.','ok');
+      if(!state.catalogDirty)loadCatalog();
+    });
+  });
 }
-</script></body></html>
+function logout(){
+  state.token='';state.orders=[];state.redemptions=[];state.accounts=[];
+  $('tok').value='';$('ordersRaw').textContent='—';$('redsRaw').textContent='—';$('accountsRaw').textContent='—';
+  $('panel').classList.add('hidden');$('loginCard').classList.remove('hidden');
+  toast('تم الخروج ومسح كلمة السر والبيانات من الصفحة.','info');
+}
+$('loginBtn').addEventListener('click',login);
+$('tok').addEventListener('keydown',function(e){if(e.key==='Enter')login();});
+$('logoutBtn').addEventListener('click',logout);
+$('refreshBtn').addEventListener('click',function(){runAction(function(){return loadAll(false);});});
+$('verifyBtn').addEventListener('click',function(){verifyPhone($('verifyPhone').value);});
+$('verifyPhone').addEventListener('keydown',function(e){if(e.key==='Enter')verifyPhone($('verifyPhone').value);});
+$('rebindBtn').addEventListener('click',function(){rebindDevice($('rebindPhone').value,$('rebindDevice').value);});
+$('catReloadBtn').addEventListener('click',function(){
+  if(state.catalogDirty&&!window.confirm('عندك تعديلات غير منشورة في خانة الكتالوج. تحميل الحالي هيمسحها. أكمل؟'))return;
+  runAction(loadCatalog);
+});
+$('catCheckBtn').addEventListener('click',function(){checkCatalog(true);});
+$('catPublishBtn').addEventListener('click',publishCatalog);
+$('cat').addEventListener('input',function(){state.catalogDirty=true;});
+['orderFilter','orderSearch'].forEach(function(id){$(id).addEventListener('input',renderOrders);});
+['redFilter','redSearch'].forEach(function(id){$(id).addEventListener('input',renderReds);});
+['accFilter','accSearch'].forEach(function(id){$(id).addEventListener('input',renderAccounts);});
+document.querySelectorAll('nav.tabs button[data-tab]').forEach(function(btn){
+  btn.addEventListener('click',function(){
+    document.querySelectorAll('nav.tabs button[data-tab]').forEach(function(b){
+      b.setAttribute('aria-selected',b===btn?'true':'false');
+    });
+    ['orders','reds','coinBuy','accounts','catalog'].forEach(function(name){
+      $('tab-'+name).classList.toggle('hidden',name!==btn.dataset.tab);
+    });
+  });
+});
+setInterval(function(){
+  if(state.token&&$('autoRefresh').checked&&!state.busy&&!$('confirmDlg').open)
+    loadAll(true).catch(function(){});
+},60000);
+</script>
+</body>
+</html>

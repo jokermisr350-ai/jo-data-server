@@ -186,12 +186,12 @@ label{font-weight:700}
       </div>
       <h3>الحسابات</h3>
       <div class="row">
-        <label for="accFilter">العرض</label>
-        <select id="accFilter">
-          <option value="unverified">منتظرة إثبات الرقم</option>
-          <option value="all">الكل</option>
-          <option value="verified">مثبتة الرقم</option>
-        </select>
+        <span class="status-label" id="accFilterLabel">العرض</span>
+        <div class="status-filters" id="accFilter" role="group" aria-labelledby="accFilterLabel">
+          <button type="button" data-filter="unverified" aria-pressed="true">منتظرة إثبات الرقم</button>
+          <button type="button" data-filter="all" aria-pressed="false">الكل</button>
+          <button type="button" data-filter="verified" aria-pressed="false">مثبتة الرقم</button>
+        </div>
         <input id="accSearch" type="search" placeholder="بحث برقم العميل أو الاسم">
       </div>
       <div id="accountsList"></div>
@@ -227,7 +227,7 @@ label{font-weight:700}
 <script>
 'use strict';
 /* ===== الحالة: التوكن في ذاكرة الصفحة فقط، ولا يُخزَّن في المتصفح إطلاقًا ===== */
-var state={token:'',orders:[],redemptions:[],accounts:[],busy:false,catalogDirty:false,orderFilter:'pending',redFilter:'pending'};
+var state={token:'',orders:[],redemptions:[],accounts:[],busy:false,catalogDirty:false,orderFilter:'pending',redFilter:'pending',accFilter:'unverified'};
 var CARRIERS={vodafone:'فودافون',etisalat:'اتصالات',orange:'أورانج',we:'WE'};
 var STATUS={pending:'معلق ⏳',confirmed:'مؤكد ✅',approved:'معتمد ✅',done:'تم التنفيذ ✔️',cancelled:'ملغي ❌',rejected:'مرفوض ❌'};
 
@@ -525,7 +525,7 @@ function rebindDevice(rawPhone,rawDevice){
   });
 }
 function renderAccounts(){
-  var f=$('accFilter').value,q=$('accSearch').value;
+  var f=state.accFilter,q=$('accSearch').value;
   var list=state.accounts.filter(function(a){
     var pass=f==='all'||(f==='verified'?!!a.phoneVerified:!a.phoneVerified);
     return pass&&matchesSearch(q,a);
@@ -688,7 +688,8 @@ bindStatusFilters('orderFilter','orderFilter',renderOrders);
 bindStatusFilters('redFilter','redFilter',renderReds);
 $('orderSearch').addEventListener('input',renderOrders);
 $('redSearch').addEventListener('input',renderReds);
-['accFilter','accSearch'].forEach(function(id){$(id).addEventListener('input',renderAccounts);});
+bindStatusFilters('accFilter','accFilter',renderAccounts);
+$('accSearch').addEventListener('input',renderAccounts);
 document.querySelectorAll('nav.tabs button[data-tab]').forEach(function(btn){
   btn.addEventListener('click',function(){
     document.querySelectorAll('nav.tabs button[data-tab]').forEach(function(b){

@@ -13,6 +13,8 @@
 //     الافتراضي: data.json جنب هذا الملف. النسخة الاحتياطية دائمًا <data>.bak جنبه.
 //   CATALOG_SEED_FILE: مسار catalog.seed.json (الافتراضي جنب هذا الملف).
 //   APP_DOWNLOAD_URL: رابط تحميل التطبيق الاحتياطي لصفحة /ref لو إعداد تحديث التطبيق في اللوحة فاضي (https فقط).
+//   ملف jo-data.apk جنب هذا الملف يُقدَّم من دومين السيرفر نفسه على /download/jo-data.apk
+//   (و/jo-data.apk) باسم تنزيل واضح jo-data.apk، حتى يرى العميل اسم JO Data لا اسم خدمة استضافة.
 //   إعداد تحديث التطبيق (أحدث إصدار + رابط التنزيل) يُحفظ في البيانات ويُدار من لوحة المالك،
 //   ويُعلن للعملاء عبر GET /api/app-version. من غير رابط https حقيقي لا يظهر تنبيه تحديث.
 //   CORS_ALLOWED_ORIGINS: أصول إضافية مسموحة مفصولة بفواصل (غير file/null وlocalhost ونفس الأصل).
@@ -57,6 +59,12 @@ const AYET_ADSLOT_ID=process.env.AYET_ADSLOT_ID||'';
 const DB_FILE=process.env.DATA_FILE||process.env.DB_FILE||(process.env.DATA_DIR?path.join(process.env.DATA_DIR,'data.json'):path.join(__dirname,'data.json'));
 const DB_BAK_FILE=DB_FILE+'.bak';
 const CATALOG_SEED_FILE=process.env.CATALOG_SEED_FILE||path.join(__dirname,'catalog.seed.json');
+// النسخة المستضافة على السيرفر نفسه (jo-data.apk جنب هذا الملف أو في public/).
+// عند استبدال الملف بنسخة أحدث حدّث الرقمين دول معاه في نفس الرفع.
+const HOSTED_APK_VERSION_CODE=47;
+const HOSTED_APK_VERSION_NAME='5.6';
+const HOSTED_APK_PATHS=[path.join(__dirname,'jo-data.apk'),path.join(__dirname,'public','jo-data.apk')];
+function hostedApkFile(){return HOSTED_APK_PATHS.find(f=>{try{return fs.statSync(f).isFile();}catch(e){return false;}})||'';}
 const CORS_ALLOWED_ORIGINS=String(process.env.CORS_ALLOWED_ORIGINS||'').split(',').map(s=>s.trim()).filter(Boolean);
 const CATALOG_MIN_TOTAL_BUNDLES=Math.max(4,parseInt(process.env.CATALOG_MIN_TOTAL_BUNDLES,10)||20);
 const CATALOG_MIN_PER_CARRIER=Math.max(1,parseInt(process.env.CATALOG_MIN_PER_CARRIER,10)||3);
@@ -325,11 +333,20 @@ function normalizeAppUpdate(v){
     latestVersionName:/^[0-9]+(\.[0-9]+){0,3}$/.test(name)?name:'',
     downloadUrl:validHttpsUrl(o.downloadUrl)};
 }
-function publicAppUpdate(){
+function publicAppUpdate(req){
   const u=normalizeAppUpdate(db.appUpdate);
-  // رابط البيئة احتياطي لصفحة الإحالة فقط؛ تنبيه التحديث يحتاج إصدارًا أحدث مضبوطًا من اللوحة.
-  return {latestVersionCode:u.latestVersionCode,latestVersionName:u.latestVersionName,
-    downloadUrl:u.downloadUrl};
+  // رابط تجربة قديم على نطاق خدمة استضافة خارجية (muse.ai) لا يُعلن للعملاء أبدًا:
+  // كان هيخلي رسالة التحديث تفضل تظهر حتى بعد تنزيل أحدث نسخة حقيقية.
+  let host='';try{host=new URL(u.downloadUrl).hostname;}catch(e){}
+  if(u.latestVersionCode>0&&u.downloadUrl&&host!=='muse.ai')
+    return {latestVersionCode:u.latestVersionCode,latestVersionName:u.latestVersionName,downloadUrl:u.downloadUrl};
+  // من غير إعداد صالح من اللوحة: أعلن النسخة المستضافة على دومين السيرفر نفسه،
+  // فاللي عنده نفس النسخة ما يشوفش تنبيه، والتنبيه يظهر بس لما في أحدث حقيقي.
+  const reqHost=String((req&&req.headers&&req.headers.host)||'').trim();
+  if(hostedApkFile()&&/^[A-Za-z0-9.-]+(:\d+)?$/.test(reqHost))
+    return {latestVersionCode:HOSTED_APK_VERSION_CODE,latestVersionName:HOSTED_APK_VERSION_NAME,
+      downloadUrl:'https://'+reqHost+'/download/jo-data.apk'};
+  return {latestVersionCode:0,latestVersionName:'',downloadUrl:''};
 }
 function cairoDay(d){return new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Cairo',year:'numeric',month:'2-digit',day:'2-digit'}).format(d||new Date());}
 function accountByRef(code){
@@ -976,11 +993,11 @@ const server=http.createServer(async(req,res)=>{
     // بس لو في نسخة أحدث ورابط تنزيل https حقيقي مضبوط من لوحة المالك.
     if(p==='/api/app-version'&&req.method==='GET'){
       if(rateLimited(req,'app-version',600,60*1000))return send(req,res,429,{error:'too many requests'});
-      return send(req,res,200,publicAppUpdate());
+      return send(req,res,200,publicAppUpdate(req));
     }
     if(p==='/api/owner/app-update'&&req.method==='GET'){
       if(!(await requireOwner(req,res)))return;
-      return send(req,res,200,{appUpdate:publicAppUpdate()});
+      return send(req,res,200,{appUpdate:publicAppUpdate(req)});
     }
     if(p==='/api/owner/app-update'&&req.method==='PUT'){
       if(!(await requireOwner(req,res)))return;
@@ -998,7 +1015,7 @@ const server=http.createServer(async(req,res)=>{
         return send(req,res,400,{error:'اكتب اسم الإصدار الظاهر للعميل (مثال: 5.6).'});
       db.appUpdate={latestVersionCode:code,latestVersionName:name,downloadUrl:validHttpsUrl(url)};
       save();
-      return send(req,res,200,{ok:true,appUpdate:publicAppUpdate()});
+      return send(req,res,200,{ok:true,appUpdate:publicAppUpdate(req)});
     }
     // الكتالوج: باقات + عروض + أكواد — قابل للتحديث من لوحة المالك مع نسخة احتياطية وإمكانية رجوع
     if(p==='/api/catalog'&&req.method==='GET'){
@@ -1745,13 +1762,29 @@ const server=http.createServer(async(req,res)=>{
     const refMatch=p.match(/^\/ref\/([A-Za-z0-9-]+)$/);
     if(refMatch&&req.method==='GET'){
       const code=refMatch[1].toUpperCase();
-      const downloadUrl=publicAppUpdate().downloadUrl||validHttpsUrl(process.env.APP_DOWNLOAD_URL||'');
+      const downloadUrl=publicAppUpdate(req).downloadUrl||validHttpsUrl(process.env.APP_DOWNLOAD_URL||'');
       const validDownload=!!downloadUrl;
       const downloadButton=validDownload?'<a class="btn" href="'+escapeHtml(downloadUrl)+'">تحميل تطبيق JO Data</a>':'<p class="note">رابط تحميل التطبيق هيظهر هنا قريبًا.</p>';
       const html='<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>JO Data 👑</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(circle at top,#7a0d16,#2b0207 70%);color:#fff;font-family:Arial,sans-serif;padding:20px;box-sizing:border-box}.card{width:min(430px,100%);text-align:center;background:rgba(255,255,255,.08);border:1px solid rgba(255,215,120,.55);border-radius:28px;padding:34px 24px;box-shadow:0 24px 70px rgba(0,0,0,.45)}h1{margin:0 0 8px;color:#ffd778;font-size:42px}p{line-height:1.8;color:#fff4d6}.code{direction:ltr;font-size:28px;font-weight:800;letter-spacing:2px;background:#fff;color:#6d0711;border-radius:16px;padding:14px;margin:20px 0}.btn{display:block;background:linear-gradient(135deg,#ffd778,#c9922e);color:#3a050b;text-decoration:none;font-weight:800;border-radius:16px;padding:16px;margin-top:18px}.note{font-size:14px;opacity:.9}</style></head><body><main class="card"><h1>JO Data 👑</h1><p>أهلًا بيك في JO Data لطلب باقات الإنترنت وكسب الكوينز.</p><p>كود دعوة صاحب الرابط:</p><div class="code">'+escapeHtml(code)+'</div>'+downloadButton+'<p class="note">بعد تثبيت التطبيق وفتحه، استخدم كود الدعوة ده عند التسجيل. مكافأة الدعوة بتظهر معلقة، وبتتفتح بعد إثبات رقمك وإتمام نشاط حقيقي مؤكد أو أول طلب مدفوع مؤكد.</p></main><script>try{localStorage.setItem("joDataReferralCode","'+escapeHtml(code)+'")}catch(e){}</script></body></html>';
       res.writeHead(200,Object.assign({'Content-Type':'text/html; charset=utf-8',
         'Content-Security-Policy':"default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"},securityHeaders(req)));
       return res.end(html);
+    }
+    // تنزيل التطبيق من دومين JO Data نفسه باسم واضح jo-data.apk (مش اسم خدمة استضافة).
+    if((p==='/download/jo-data.apk'||p==='/jo-data.apk')&&(req.method==='GET'||req.method==='HEAD')){
+      if(rateLimited(req,'apk-download',120,60*1000))return send(req,res,429,{error:'too many requests'});
+      const apkFile=hostedApkFile();
+      if(!apkFile)return send(req,res,404,{error:'not found'});
+      let size=0;try{size=fs.statSync(apkFile).size;}catch(e){return send(req,res,404,{error:'not found'});}
+      res.writeHead(200,Object.assign({
+        'Content-Type':'application/vnd.android.package-archive',
+        'Content-Disposition':'attachment; filename="jo-data.apk"',
+        'Content-Length':size,
+        'Cache-Control':'public, max-age=300'},securityHeaders(req),{'Cache-Control':'public, max-age=300'}));
+      if(req.method==='HEAD')return res.end();
+      const stream=fs.createReadStream(apkFile);
+      stream.on('error',()=>{try{res.destroy();}catch(e){}});
+      return stream.pipe(res);
     }
     if(p==='/admin'&&req.method==='GET'){
       const adminPaths=[path.join(__dirname,'admin.html'),path.join(__dirname,'public','admin.html')];

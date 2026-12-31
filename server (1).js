@@ -601,11 +601,12 @@ const server=http.createServer(async(req,res)=>{
     // العجلة وهدية اليوم من الخادم فقط، داخل حد 100 يوميًا، وبعد إثبات الرقم وربط الجهاز.
     // النشاط المؤكد يأتي من callbacks الشبكات/المهام فقط؛ ادعاء العميل وحده لا يفتح أيًا منهما.
     if((p==='/api/rewards/wheel'||p==='/api/rewards/daily-gift')&&req.method==='POST'){
+      if(rateLimited(req,'rewards',60,60*60*1000))return send(res,429,{error:'too many requests'});
       const b=await body(req);
       const acc=findAccount(b.phone);
-      if(!acc)return send(res,404,{error:'account not found'});
+      // رد موحّد لعدم وجود الحساب أو اختلاف الجهاز، حتى لا يُكشف من رقم الهاتف وحده هل الحساب مسجل
+      if(!acc||!b.deviceId||String(b.deviceId)!==acc.deviceId)return send(res,404,{error:'account not found'});
       ensureAccountFields(acc);const today=resetDailyCounters(acc);
-      if(!b.deviceId||String(b.deviceId)!==acc.deviceId)return send(res,403,{error:'device mismatch'});
       if(!acc.phoneVerified)return send(res,403,{error:'phone not verified'});
       if(p==='/api/rewards/daily-gift'){
         // مرة واحدة يوميًا، وبعد نشاط مؤكد في اليوم نفسه. أي رفض لا يستهلك هدية اليوم ولا يقدّم السلسلة.
@@ -639,7 +640,10 @@ const server=http.createServer(async(req,res)=>{
     // الطلبات: تصل للمالك في لوحة التحكم
     if(p==='/api/orders'&&req.method==='POST'){if(rateLimited(req,'orders',120,60*60*1000))return send(res,429,{error:'too many requests'});const b=await body(req);
       const phone=normalizePhone(b.phone);if(!phone)return send(res,400,{error:'invalid egyptian mobile number'});
-      const payWith=String(b.payWith||'cash').slice(0,20);
+      // نوع الدفع قائمة بيضاء فقط: أي صيغة تانية (Coins / coins بمسافة / coin) كانت بتعدي كطلب
+      // شكله مدفوع بالكوينز من غير حجز أي كوينز ولا فحص جهاز، ولو اتأكد يفتح الإحالة كطلب مدفوع.
+      const payWith=String(b.payWith||'cash');
+      if(payWith!=='cash'&&payWith!=='coins')return send(res,400,{error:'invalid payWith'});
       let price=Math.max(0,Math.min(100000,Number(b.price)||0));
       if(payWith==='coins'){
         // السعر من كتالوج السيرفر فقط، لا من العميل: مطابقة اسم الباقة والشركة بالضبط.

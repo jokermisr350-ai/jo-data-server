@@ -100,7 +100,7 @@ label{font-weight:700}
     <div class="row spread">
       <div class="row">
         <button id="refreshBtn" type="button">🔄 تحديث الآن</button>
-        <label class="small"><input id="autoRefresh" type="checkbox"> تحديث تلقائي كل دقيقة</label>
+        <label class="small"><input id="autoRefresh" type="checkbox" checked> تحديث تلقائي كل دقيقة</label>
       </div>
       <div class="row">
         <span id="loadedAt" class="muted small"></span>
@@ -124,8 +124,8 @@ label{font-weight:700}
       <div class="row">
         <span class="status-label" id="orderFilterLabel">الحالة</span>
         <div class="status-filters" id="orderFilter" role="group" aria-labelledby="orderFilterLabel">
-          <button type="button" data-filter="pending" aria-pressed="true">معلقة (محتاجة قرار)</button>
-          <button type="button" data-filter="all" aria-pressed="false">الكل</button>
+          <button type="button" data-filter="pending" aria-pressed="false">معلقة (محتاجة قرار)</button>
+          <button type="button" data-filter="all" aria-pressed="true">الكل</button>
           <button type="button" data-filter="confirmed" aria-pressed="false">مؤكدة</button>
           <button type="button" data-filter="done" aria-pressed="false">تم تنفيذها</button>
           <button type="button" data-filter="cancelled" aria-pressed="false">ملغية</button>
@@ -144,8 +144,8 @@ label{font-weight:700}
       <div class="row">
         <span class="status-label" id="redFilterLabel">الحالة</span>
         <div class="status-filters" id="redFilter" role="group" aria-labelledby="redFilterLabel">
-          <button type="button" data-filter="pending" aria-pressed="true">معلقة (محتاجة قرار)</button>
-          <button type="button" data-filter="all" aria-pressed="false">الكل</button>
+          <button type="button" data-filter="pending" aria-pressed="false">معلقة (محتاجة قرار)</button>
+          <button type="button" data-filter="all" aria-pressed="true">الكل</button>
           <button type="button" data-filter="approved" aria-pressed="false">معتمدة</button>
           <button type="button" data-filter="done" aria-pressed="false">تم تنفيذها</button>
           <button type="button" data-filter="cancelled" aria-pressed="false">ملغية</button>
@@ -188,8 +188,8 @@ label{font-weight:700}
       <div class="row">
         <span class="status-label" id="accFilterLabel">العرض</span>
         <div class="status-filters" id="accFilter" role="group" aria-labelledby="accFilterLabel">
-          <button type="button" data-filter="unverified" aria-pressed="true">منتظرة إثبات الرقم</button>
-          <button type="button" data-filter="all" aria-pressed="false">الكل</button>
+          <button type="button" data-filter="unverified" aria-pressed="false">منتظرة إثبات الرقم</button>
+          <button type="button" data-filter="all" aria-pressed="true">الكل</button>
           <button type="button" data-filter="verified" aria-pressed="false">مثبتة الرقم</button>
         </div>
         <input id="accSearch" type="search" placeholder="بحث برقم العميل أو الاسم">
@@ -227,7 +227,7 @@ label{font-weight:700}
 <script>
 'use strict';
 /* ===== الحالة: التوكن في ذاكرة الصفحة فقط، ولا يُخزَّن في المتصفح إطلاقًا ===== */
-var state={token:'',orders:[],redemptions:[],accounts:[],busy:false,catalogDirty:false,orderFilter:'pending',redFilter:'pending',accFilter:'unverified'};
+var state={token:'',orders:[],redemptions:[],accounts:[],busy:false,catalogDirty:false,orderFilter:'all',redFilter:'all',accFilter:'all'};
 var CARRIERS={vodafone:'فودافون',etisalat:'اتصالات',orange:'أورانج',we:'WE'};
 var STATUS={pending:'معلق ⏳',confirmed:'مؤكد ✅',approved:'معتمد ✅',done:'تم التنفيذ ✔️',cancelled:'ملغي ❌',rejected:'مرفوض ❌'};
 

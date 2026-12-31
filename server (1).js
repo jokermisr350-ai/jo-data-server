@@ -73,8 +73,8 @@ const CATALOG_SEED_FILE=process.env.CATALOG_SEED_FILE||path.join(__dirname,'cata
 // آلية الإصدار الثابتة: مع كل نسخة جديدة استبدل jo-data.apk وحدّث الرقمين دول
 // في نفس الـCommit/الرفع؛ بعد نشر Railway تُعلن تلقائيًا من /api/app-version
 // برابط الدومين، وتعرضها لوحة المالك للقراءة فقط من غير حفظ يدوي.
-const HOSTED_APK_VERSION_CODE=50;
-const HOSTED_APK_VERSION_NAME='5.9';
+const HOSTED_APK_VERSION_CODE=51;
+const HOSTED_APK_VERSION_NAME='6.0';
 const HOSTED_APK_PATHS=[path.join(__dirname,'jo-data.apk'),path.join(__dirname,'public','jo-data.apk')];
 function hostedApkFile(){return HOSTED_APK_PATHS.find(f=>{try{return fs.statSync(f).isFile();}catch(e){return false;}})||'';}
 const CORS_ALLOWED_ORIGINS=String(process.env.CORS_ALLOWED_ORIGINS||'').split(',').map(s=>s.trim()).filter(Boolean);
@@ -206,11 +206,31 @@ function catalogBasicError(c){
   }
   return null;
 }
+// رقم موبايل مصري غريب في أي نص بالكتالوج (إعدادات/إعلان/عرض/باقة) ممنوع:
+// رقم JO Data الرسمي الوحيد 01122164070، فلا لصق يحوّل العميل لرقم آخر.
+function strangePhoneInCatalog(value,depth){
+  if((depth||0)>12)return false;
+  if(typeof value==='string'){
+    const cleaned=value.replace(/[٠-٩]/g,d=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[\s\-()]/g,'');
+    const matches=cleaned.match(/(?:\+20|0020)?01[0125]\d{8}/g)||[];
+    return matches.some(m=>m.replace(/^\+20/,'0').replace(/^0020/,'0')!=='01122164070');
+  }
+  if(Array.isArray(value))return value.some(v=>strangePhoneInCatalog(v,(depth||0)+1));
+  if(isPlainObject(value))return Object.values(value).some(v=>strangePhoneInCatalog(v,(depth||0)+1));
+  return false;
+}
+const HIDDEN_PRICE_KEY=/(sale|offer|final|special|discounted|new|old|after|before)[a-z]*price|price[a-z]*(sale|offer|final|special|discount|after|before)/i;
+const BUNDLE_CODE_KEY=/^(code|ussd|dial.*|activation(?!steps$).*)$/i;
 // فحص كامل قبل نشر كتالوج من اللوحة: يرفض الشبه فارغ والأسعار غير الرقمية والحقول الناقصة.
 function catalogPublishError(c){
   const basic=catalogBasicError(c);
   if(basic)return basic;
   if(hasDangerousKey(c))return 'الكتالوج فيه مفاتيح غير مسموحة';
+  if(strangePhoneInCatalog(c))
+    return 'الكتالوج فيه رقم موبايل غير رقم JO Data الرسمي 01122164070';
+  for(const [f,v] of Object.entries(c))
+    if(/discount/i.test(f)&&Number(v)!==0)
+      return f+' لازم يكون 0: الأسعار رسمية من غير خصم';
   const carrierKeys=Object.keys(c.carriers);
   if(carrierKeys.length!==CARRIER_KEYS.length||carrierKeys.some(k=>!CARRIER_KEYS.includes(k)))
     return 'الكتالوج لازم يحتوي الشركات الأربع فقط: '+CARRIER_KEYS.join(', ');
@@ -236,6 +256,8 @@ function catalogPublishError(c){
     if(st.appLink!==undefined&&st.appLink!==''&&!validHttpsUrl(st.appLink))
       return 'settings.appLink لازم يكون رابط https صحيحًا أو فاضيًا';
     for(const [f,v] of Object.entries(st)){
+      if(/discount/i.test(f)&&Number(v)!==0)
+        return 'settings.'+f+' لازم يكون 0: الأسعار رسمية من غير خصم';
       if(typeof v==='string'&&v.length>1000)return 'settings.'+f+' طويل جدًا';
       if(v&&typeof v==='object')return 'settings.'+f+' لازم يكون قيمة بسيطة';
     }
@@ -268,9 +290,13 @@ function catalogPublishError(c){
       }
       // الباقات المدفوعة بلا أكواد تفعيل: JO Data يشحن للعميل، والأكواد مكانها
       // offers/freeCodes فقط. الكتالوج عام (/api/catalog) فأي كود هنا يتسرب للجميع.
-      for(const f of ['discountPercent','bundleDiscountPercent','discount']){
-        if(bun[f]!==undefined&&Number(bun[f])!==0)
+      for(const [f,v] of Object.entries(bun)){
+        if(/discount/i.test(f)&&Number(v)!==0)
           return 'باقة «'+nameKey+'» فيها '+f+': الأسعار رسمية من غير خصم';
+        if(HIDDEN_PRICE_KEY.test(f))
+          return 'باقة «'+nameKey+'» فيها حقل سعر بديل '+f+': الأسعار رسمية بسعر واحد من غير خصم';
+        if(BUNDLE_CODE_KEY.test(f)&&typeof v==='string'&&v.trim())
+          return 'باقة «'+nameKey+'» فيها '+f+': الأكواد في العروض والأكواد المجانية بس، مش في الباقات المدفوعة';
       }
       if(typeof bun.activationCode==='string'&&bun.activationCode.trim())
         return 'باقة «'+nameKey+'» فيها activationCode: الأكواد في العروض والأكواد المجانية بس، مش في الباقات المدفوعة';
@@ -398,6 +424,8 @@ db.appUpdate=normalizeAppUpdate(db.appUpdate);
       o.egp=o.coins/20;
     }else{
       o.coinsHeld=Math.max(0,Math.floor(Number(o.coinsHeld)||0));
+      o.coinsHeldPurchased=Math.max(0,Math.min(o.coinsHeld,Math.floor(Number(o.coinsHeldPurchased)||0)));
+      o.coinsHeldEarned=o.coinsHeld-o.coinsHeldPurchased;
       if(typeof o.price!=='number'||!Number.isFinite(o.price))o.price=Number(o.price)||0;
     }
     return true;
@@ -420,6 +448,23 @@ db.appUpdate=normalizeAppUpdate(db.appUpdate);
   }
   if(isPlainObject(db.catalog)&&db.catalog.discountPercent!==undefined&&db.catalog.discountPercent!==0)
     db.catalog.discountPercent=0;
+  if(isPlainObject(db.catalog)){
+    for(const f of Object.keys(db.catalog))
+      if(/discount/i.test(f)&&Number(db.catalog[f])!==0)db.catalog[f]=0;
+    if(isPlainObject(db.catalog.carriers))
+      for(const car of Object.values(db.catalog.carriers)){
+        if(!isPlainObject(car)||!Array.isArray(car.bundles))continue;
+        for(const bun of car.bundles){
+          if(!isPlainObject(bun))continue;
+          for(const f of Object.keys(bun)){
+            if(/(sale|offer|final|special|discounted|new|old|after|before)[a-z]*price|price[a-z]*(sale|offer|final|special|discount|after|before)/i.test(f))delete bun[f];
+            else if(/^(code|ussd|dial.*|activation(?!steps$).*)$/i.test(f)&&f!=='activationCode')delete bun[f];
+            else if(/discount/i.test(f)&&Number(bun[f])!==0)delete bun[f];
+          }
+          if(typeof bun.activationCode==='string'&&bun.activationCode.trim())bun.activationCode='';
+        }
+      }
+  }
 })();
 // لو المحفوظ ناقص أو نسخة seed أعلى، نستخدم seed الكامل
 if(catalogBasicError(db.catalog)){
@@ -933,7 +978,7 @@ function findBundleInCarrier(carrierKey,bundleInput){
   const wanted=String(bundleInput||'').trim();
   if(!wanted)return null;
   return car.bundles.find(bun=>String(bun.name||'').trim()===wanted||
-    (bun.id!==undefined&&String(bun.id)===wanted)||(bun.code!==undefined&&String(bun.code)===wanted))||null;
+    (bun.id!==undefined&&String(bun.id)===wanted))||null;
 }
 // التحقق من طلب (كاش أو كوينز) ضد كتالوج السيرفر: الباقة موجودة، الشركة صح، السعر من السيرفر.
 // الشركة اختيارية فقط لو اسم الباقة فريد في الكتالوج كله (توافق الشحن السريع)، ولو ذُكرت لازم تطابق.
@@ -1626,11 +1671,13 @@ const server=http.createServer(async(req,res)=>{
         return send(req,res,200,{ok:true,credited:false,reason:'phone_not_verified'});
       }
       const ratePercent=weeklyRatePercent(acc);
-      const requested=Math.max(1,Math.round(Math.floor(rawAmount)*ratePercent/100));
-      if(requested<=0){
+      // مبلغ كسري أقل من كوينز كاملة لا يصنع كوينز: 0.5 لا تساوي 1.
+      const wholeAmount=Math.floor(rawAmount);
+      if(wholeAmount<1){
         recordConversion('rejected_amount_below_one_coin',{phone:acc.phone,externalIdentifier:externalId,currencyAmount:rawAmount});
         return send(req,res,200,{ok:true,credited:false,reason:'amount_below_one_coin'});
       }
+      const requested=Math.max(1,Math.round(wholeAmount*ratePercent/100));
       const credited=creditWithinDailyCap(acc,requested,false);
       recordConfirmedActivity(acc,1);
       recordConversion('confirmed',{phone:acc.phone,externalIdentifier:externalId,requestedCoins:requested,ratePercent,
@@ -1869,7 +1916,7 @@ const server=http.createServer(async(req,res)=>{
       if((next==='cancelled'||next==='rejected')&&o.coinsHeld>0&&!o.coinsRefunded){
         const acc=findAccount(o.phone);
         if(acc){ensureAccountFields(acc);acc.coins+=o.coinsHeld;
-          const rp=typeof o.coinsHeldPurchased==='number'?o.coinsHeldPurchased:0;
+          const rp=Math.max(0,Math.min(o.coinsHeld,Math.floor(Number(o.coinsHeldPurchased)||0)));
           acc.purchasedCoins=(acc.purchasedCoins||0)+rp;
           acc.earnedCoins=(acc.earnedCoins||0)+(o.coinsHeld-rp);}
         o.coinsRefunded=true;
@@ -2017,6 +2064,10 @@ const server=http.createServer(async(req,res)=>{
         if(rangeMatch[1]===''){ // آخر N بايت
           const suffix=Number(rangeMatch[2]);
           if(suffix>0){start=Math.max(0,size-suffix);partial=true;}
+          else{
+            res.writeHead(416,Object.assign({'Content-Range':'bytes */'+size},securityHeaders(req)));
+            return res.end();
+          }
         }else{
           start=Number(rangeMatch[1]);
           end=rangeMatch[2]===''?size-1:Math.min(Number(rangeMatch[2]),size-1);

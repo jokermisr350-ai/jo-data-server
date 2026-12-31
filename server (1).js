@@ -74,8 +74,8 @@ const CATALOG_SEED_FILE=process.env.CATALOG_SEED_FILE||path.join(__dirname,'cata
 // آلية الإصدار الثابتة: مع كل نسخة جديدة استبدل jo-data.apk وحدّث الرقمين دول
 // في نفس الـCommit/الرفع؛ بعد نشر Railway تُعلن تلقائيًا من /api/app-version
 // برابط الدومين، وتعرضها لوحة المالك للقراءة فقط من غير حفظ يدوي.
-const HOSTED_APK_VERSION_CODE=52;
-const HOSTED_APK_VERSION_NAME='6.1';
+const HOSTED_APK_VERSION_CODE=53;
+const HOSTED_APK_VERSION_NAME='6.2';
 const HOSTED_APK_PATHS=[path.join(__dirname,'jo-data.apk'),path.join(__dirname,'public','jo-data.apk')];
 function hostedApkFile(){return HOSTED_APK_PATHS.find(f=>{try{return fs.statSync(f).isFile();}catch(e){return false;}})||'';}
 const CORS_ALLOWED_ORIGINS=String(process.env.CORS_ALLOWED_ORIGINS||'').split(',').map(s=>s.trim()).filter(Boolean);
@@ -666,6 +666,11 @@ function ensureAccountFields(a){
   a.pendingCoins=Math.max(0,Math.floor(a.pendingCoins));
   if(typeof a.referrals!=='number'||!Number.isFinite(a.referrals))a.referrals=0;
   a.referrals=Math.max(0,Math.floor(a.referrals));
+  // كوينز الإحالات اللي اتفتحت فعلًا لصاحب الرابط (للعرض الصحيح في التطبيق).
+  // حسابات قديمة من قبل الحقل: التقدير الوحيد الممكن 5 لكل إحالة مكتملة.
+  if(typeof a.referralEarnedCoins!=='number'||!Number.isFinite(a.referralEarnedCoins))
+    a.referralEarnedCoins=a.referrals*REFERRAL_OWNER_COINS;
+  a.referralEarnedCoins=Math.max(0,Math.floor(a.referralEarnedCoins));
   if(typeof a.phoneVerified!=='boolean')a.phoneVerified=false;
   if(a.deviceVerified||a.verified)a.phoneVerified=true; // توحيد أسماء الإثبات القديمة
   if(typeof a.confirmedActivity!=='number'||!Number.isFinite(a.confirmedActivity))a.confirmedActivity=0;
@@ -827,15 +832,25 @@ function validDeviceId(value){
   return deviceId;
 }
 function referralStats(acc,statsMap){
+  // المعلقة منفصلة المصدر: من دعواتي (5 لكل صديق) غير معلقة دخولي برابط
+  // صاحب (3). pendingCoins الإجمالية وحدها كانت تنسب الكل لمصدر واحد غلط.
+  const invited=Object.values(db.accounts).filter(a=>String(a.referredBy||'').toUpperCase()===String(acc.refCode||'').toUpperCase());
+  const pendingFromInvites=invited.reduce((sum,a)=>sum+Math.max(0,Math.min(REFERRAL_OWNER_COINS,Math.floor(Number(a.referralPendingOwnerCoins)||0))),0);
+  const pendingFromFriend=Math.max(0,Math.min(REFERRAL_FRIEND_COINS,Math.floor(Number(acc.referralPendingFriendCoins)||0)));
+  const recent=invited.slice()
+    .sort((x,y)=>String(y.referralCreatedAt||y.createdAt||'').localeCompare(String(x.referralCreatedAt||x.createdAt||'')))
+    .slice(0,8)
+    .map(a=>({friendMasked:String(a.phone||'').slice(0,3)+'••••'+String(a.phone||'').slice(-4),
+      createdAt:a.referralCreatedAt||a.createdAt||'',
+      status:a.referralPending?'pending':'credited',coins:REFERRAL_OWNER_COINS}));
+  const base={unlocked:acc.referrals||0,earnedCoins:acc.referralEarnedCoins||0,
+    pendingCoins:pendingFromInvites,pendingFromInvites,pendingFromFriend,recent};
   if(statsMap){
     const entry=statsMap.get(String(acc.refCode||'').toUpperCase())||{invited:0,pending:0};
-    return {invited:entry.invited,invitedCount:entry.invited,pending:entry.pending,pendingCount:entry.pending,
-      unlocked:acc.referrals||0,pendingCoins:acc.pendingCoins||0};
+    return Object.assign({invited:entry.invited,invitedCount:entry.invited,pending:entry.pending,pendingCount:entry.pending},base);
   }
-  const invited=Object.values(db.accounts).filter(a=>String(a.referredBy||'').toUpperCase()===String(acc.refCode||'').toUpperCase());
   const pending=invited.filter(a=>a.referralPending).length;
-  return {invited:invited.length,invitedCount:invited.length,pending,pendingCount:pending,
-    unlocked:acc.referrals||0,pendingCoins:acc.pendingCoins||0};
+  return Object.assign({invited:invited.length,invitedCount:invited.length,pending,pendingCount:pending},base);
 }
 function buildReferralStatsMap(){
   const map=new Map();
@@ -989,7 +1004,7 @@ function tryUnlockReferral(friend){
   const friendDue=friend.referralPendingFriendCoins||0;
   if(friendDue>0){const c=creditWithinDailyCap(friend,friendDue,true);friend.referralPendingFriendCoins=friendDue-c;changed=changed||c>0;}
   const ownerDue=friend.referralPendingOwnerCoins||0;
-  if(owner&&ownerDue>0){const c=creditWithinDailyCap(owner,ownerDue,true);friend.referralPendingOwnerCoins=ownerDue-c;changed=changed||c>0;}
+  if(owner&&ownerDue>0){ensureAccountFields(owner);const c=creditWithinDailyCap(owner,ownerDue,true);owner.referralEarnedCoins=(owner.referralEarnedCoins||0)+c;friend.referralPendingOwnerCoins=ownerDue-c;changed=changed||c>0;}
   if((friend.referralPendingFriendCoins||0)<=0&&(friend.referralPendingOwnerCoins||0)<=0){
     friend.referralPending=false;friend.referralUnlockedAt=new Date().toISOString();
     if(owner&&!friend.referralCounted){owner.referrals=(owner.referrals||0)+1;friend.referralCounted=true;}
@@ -1324,7 +1339,8 @@ const server=http.createServer(async(req,res)=>{
       return send(req,res,503,{ok:false,error:'التخزين مش متاح دلوقتي، جرّب تاني بعد شوية',code:'storage_unavailable'});
     if(p==='/api/health'&&req.method==='GET'){
       if(rateLimited(req,'health',600,60*1000))return send(req,res,429,{error:'too many requests'});
-      return send(req,res,200,{ok:true,app:'JO Data',online:onlineCount(),storage:storageStatus,catalogVersion:db.catalog.version||0,admobAppId:ADMOB_APP_ID,admobRewardedAdUnitId:ADMOB_REWARDED_AD_UNIT_ID,admobSsvEnabled:ADMOB_SSV_ENABLED,ayetCallbackEnabled:AYET_CALLBACK_ENABLED,dailyGiftConfigured:true,dailyGiftStreakRewards:DAILY_GIFT_STREAK_REWARDS,wheelMaxSpinsPerDay:WHEEL_MAX_SPINS_PER_DAY,wheelActivityPerSpin:WHEEL_ACTIVITY_PER_SPIN,wheelPrizeCoins:WHEEL_PRIZE_COINS});
+      // صحة عامة فقط: لا معرّفات شركات إعلانات/مهام ولا حالة ربط داخلية لأي زائر.
+      return send(req,res,200,{ok:true,app:'JO Data',online:onlineCount(),storage:storageStatus,catalogVersion:db.catalog.version||0,dailyGiftStreakRewards:DAILY_GIFT_STREAK_REWARDS,wheelMaxSpinsPerDay:WHEEL_MAX_SPINS_PER_DAY,wheelActivityPerSpin:WHEEL_ACTIVITY_PER_SPIN,wheelPrizeCoins:WHEEL_PRIZE_COINS});
     }
     // إصدار التطبيق: التطبيق يقارن رقمه بالنسخة المستضافة المعلنة تلقائيًا،
     // ويعرض تنبيهًا اختياريًا بس لو في نسخة أحدث ورابط تنزيل https حقيقي.

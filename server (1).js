@@ -119,8 +119,8 @@ const CATALOG_SEED_FILE=process.env.CATALOG_SEED_FILE||path.join(__dirname,'cata
 // آلية الإصدار الثابتة: مع كل نسخة جديدة استبدل jo-data.apk وحدّث الرقمين دول
 // في نفس الـCommit/الرفع؛ بعد نشر Railway تُعلن تلقائيًا من /api/app-version
 // برابط الدومين، وتعرضها لوحة المالك للقراءة فقط من غير حفظ يدوي.
-const HOSTED_APK_VERSION_CODE=61;
-const HOSTED_APK_VERSION_NAME='7.0';
+const HOSTED_APK_VERSION_CODE=62;
+const HOSTED_APK_VERSION_NAME='7.1';
 const HOSTED_APK_PATHS=[path.join(__dirname,'jo-data.apk'),path.join(__dirname,'public','jo-data.apk')];
 function hostedApkFile(){return HOSTED_APK_PATHS.find(f=>{try{return fs.statSync(f).isFile();}catch(e){return false;}})||'';}
 const CORS_ALLOWED_ORIGINS=String(process.env.CORS_ALLOWED_ORIGINS||'').split(',').map(s=>s.trim()).filter(Boolean);
@@ -2343,12 +2343,12 @@ const server=http.createServer(async(req,res)=>{
         gas:{name:'شحن الغاز',companies:['بتروتريد','تاون جاس','غاز مصر','ناتجاس','الشركة الحديثة للغاز الطبيعي (مودرن جاس)','طاقة غاز','الفيوم للغاز','ماي جاس','ريجاس (غاز الأقاليم)','النوبارية للغاز','ترانس جاس','سيتي جاس','شركة غاز أخرى']},
         electricity:{name:'شحن الكهرباء',companies:['شمال القاهرة لتوزيع الكهرباء','جنوب القاهرة لتوزيع الكهرباء','الإسكندرية لتوزيع الكهرباء','القناة لتوزيع الكهرباء','شمال الدلتا لتوزيع الكهرباء','جنوب الدلتا لتوزيع الكهرباء','البحيرة لتوزيع الكهرباء','مصر الوسطى لتوزيع الكهرباء','مصر العليا لتوزيع الكهرباء','شركة كهرباء أخرى']},
         water:{name:'شحن المياه',companies:['مياه الشرب بالقاهرة الكبرى','مياه الشرب والصرف الصحي بالجيزة','مياه الشرب بالإسكندرية','مياه الشرب والصرف الصحي بالغربية','مياه الشرب والصرف الصحي بالدقهلية','مياه الشرب والصرف الصحي بالشرقية','مياه الشرب والصرف الصحي بالقليوبية','مياه الشرب والصرف الصحي بالمنوفية','مياه الشرب والصرف الصحي بكفر الشيخ','مياه الشرب والصرف الصحي بالبحيرة','مياه الشرب والصرف الصحي بدمياط','مياه الشرب والصرف الصحي بمطروح','مياه الشرب والصرف الصحي بمحافظات القناة','مياه الشرب والصرف الصحي بشمال وجنوب سيناء','مياه الشرب والصرف الصحي بالبحر الأحمر','مياه الشرب والصرف الصحي بالفيوم','مياه الشرب والصرف الصحي ببني سويف','مياه الشرب والصرف الصحي بالمنيا','مياه الشرب والصرف الصحي بأسيوط والوادي الجديد','مياه الشرب والصرف الصحي بسوهاج','مياه الشرب والصرف الصحي بقنا','مياه الشرب والصرف الصحي بالأقصر','مياه الشرب والصرف الصحي بأسوان','شركة مياه أخرى']},
-        landline:{name:'فاتورة الخط الأرضي',companies:['WE — المصرية للاتصالات']},
+        landline:{name:'الخط الأرضي والنت الأرضي',companies:['WE — المصرية للاتصالات','فودافون مصر','أورانج مصر','إي آند مصر (اتصالات مصر)','نور (NOOR)','شركة نت أرضي أخرى']},
       };
-      const KINDS={recharge:'شحن كارت مسبق الدفع',bill:'سداد فاتورة',renewal:'تجديد باقة الخط الأرضي'};
+      const KINDS={recharge:'شحن كارت مسبق الدفع',bill:'سداد فاتورة',renewal:'تجديد باقة النت الأرضي'};
       const service=typeof b.service==='string'?b.service:'';
       const svc=UTILITY[service];
-      if(!svc)return send(req,res,400,{error:'اختار الخدمة: غاز أو كهرباء أو مياه أو خط أرضي',code:'utility_service_required'});
+      if(!svc)return send(req,res,400,{error:'اختار الخدمة: غاز أو كهرباء أو مياه أو خط ونت أرضي',code:'utility_service_required'});
       const company=typeof b.company==='string'?b.company.trim():'';
       if(!svc.companies.includes(company))
         return send(req,res,400,{error:'اختار شركة الخدمة من القائمة',code:'utility_company_required'});

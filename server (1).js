@@ -47,9 +47,16 @@ const http=require('http'),https=require('https'),fs=require('fs'),path=require(
 const PORT=process.env.PORT||3000;
 const OWNER_TOKEN=process.env.OWNER_TOKEN||'';
 const ACTIVITY_CALLBACK_SECRET=process.env.ACTIVITY_CALLBACK_SECRET||'';
-// تحذير فقط (من غير طبع أي قيمة): توكن مالك قصير يضعف قفل المحاولات.
-if(OWNER_TOKEN&&OWNER_TOKEN.length<24)
-  console.error('WARNING: OWNER_TOKEN is short; use a long random token (24+ characters).');
+// قفل باب كلمة السر القصيرة (قرار محمد بعد ما طولها ودخل بيها):
+// رمز مالك أقل من 20 حرف مرفوض تمامًا ولا يعمل به السيرفر، من غير
+// طبع أي قيمة في اللوج أو الردود.
+const OWNER_TOKEN_MIN_LENGTH=20;
+const OWNER_TOKEN_TOO_SHORT=!!OWNER_TOKEN&&OWNER_TOKEN.length<OWNER_TOKEN_MIN_LENGTH;
+const OWNER_TOKEN_VALID=!!OWNER_TOKEN&&!OWNER_TOKEN_TOO_SHORT;
+const OWNER_AUTH_STATUS=OWNER_TOKEN_VALID?'ok':(OWNER_TOKEN_TOO_SHORT?'too-short':'missing');
+const OWNER_AUTH_MESSAGE=OWNER_TOKEN_VALID?'رمز المالك مضبوط.':(OWNER_TOKEN_TOO_SHORT?'رمز المالك قصير (أقل من 20 حرف) ومرفوض: لوحة التحكم مقفولة لحد ما يتحط رمز طويل.':'رمز المالك مش مضبوط: لوحة التحكم مقفولة.');
+if(OWNER_TOKEN_TOO_SHORT)
+  console.error('ERROR: OWNER_TOKEN is too short (minimum 20 characters); owner endpoints are disabled.');
 if(!OWNER_TOKEN)
   console.error('WARNING: OWNER_TOKEN is not set; owner endpoints are disabled.');
 // --- AdMob (معرّفات غير سرية؛ لا توجد مفاتيح سرية لـAdMob في هذا الربط) ---
@@ -99,6 +106,32 @@ const FREE_WHATSAPP_SUPPORT_NUMBER='01122164070';
 const FREE_VERIFICATION_TTL_MS=30*60*1000;
 const FREE_VERIFICATION_RESEND_MS=60*1000;
 const FREE_VERIFICATION_MAX_REQUESTS_PER_DAY=5;
+// --- إثبات الرقم تلقائيًا من تيليجرام (مجاني) ---
+// العميل يدوس زر تيليجرام في التطبيق، يفتح البوت برمز ربط مرة واحدة
+// قصير العمر، والبوت يطلب مشاركة رقم التليفون بالزر الرسمي. السيرفر
+// يتحقق إن الرقم المشارك هو رقم الحساب الأساسي نفسه والجهاز نفسه،
+// فيثبت الرقم تلقائيًا من غير تدخل محمد. مفتاح البوت من متغيرات
+// السيرفر بس (Railway)، والميزة مقفولة بأمان لحد ما محمد يحطه بنفسه:
+// من غير المفتاح واسم البوت وسر الويب هوك مفيش أي إثبات تيليجرام.
+// لا يُحفظ رمز الربط نفسه أبدًا: هاش فقط، ولا يُطبع المفتاح في اللوج.
+const TELEGRAM_BOT_TOKEN=String(process.env.TELEGRAM_BOT_TOKEN||'').trim();
+const TELEGRAM_BOT_USERNAME=String(process.env.TELEGRAM_BOT_USERNAME||'').trim().replace(/^@/,'');
+const TELEGRAM_WEBHOOK_SECRET=String(process.env.TELEGRAM_WEBHOOK_SECRET||'').trim();
+// تجاوز عنوان API للاختبار المحلي فقط: https://api.telegram.org أو http على localhost.
+const TELEGRAM_API_BASE_URL=String(process.env.TELEGRAM_API_BASE_URL||'https://api.telegram.org').replace(/\/+$/,'');
+const TELEGRAM_LINK_TTL_MS=Math.max(1000,Math.min(60*60*1000,parseInt(process.env.TELEGRAM_LINK_TTL_MS,10)||15*60*1000));
+const TELEGRAM_MAX_REQUESTS_PER_DAY=5;
+function telegramConfigured(){
+  if(!/^\d{5,20}:[A-Za-z0-9_-]{20,}$/.test(TELEGRAM_BOT_TOKEN))return false;
+  if(!/^[A-Za-z][A-Za-z0-9_]{4,63}$/.test(TELEGRAM_BOT_USERNAME))return false;
+  if(TELEGRAM_WEBHOOK_SECRET.length<16)return false;
+  try{
+    const u=new URL(TELEGRAM_API_BASE_URL);
+    const local=u.protocol==='http:'&&(u.hostname==='localhost'||u.hostname==='127.0.0.1');
+    if(!local&&!(u.protocol==='https:'&&u.hostname==='api.telegram.org'))return false;
+  }catch(e){return false;}
+  return true;
+}
 function whatsappOtpConfigured(){
   if(process.env.WHATSAPP_OTP_ENABLED!=='true')return false;
   if(!WHATSAPP_ACCESS_TOKEN||!/^\d{5,30}$/.test(WHATSAPP_PHONE_NUMBER_ID))return false;
@@ -119,8 +152,8 @@ const CATALOG_SEED_FILE=process.env.CATALOG_SEED_FILE||path.join(__dirname,'cata
 // آلية الإصدار الثابتة: مع كل نسخة جديدة استبدل jo-data.apk وحدّث الرقمين دول
 // في نفس الـCommit/الرفع؛ بعد نشر Railway تُعلن تلقائيًا من /api/app-version
 // برابط الدومين، وتعرضها لوحة المالك للقراءة فقط من غير حفظ يدوي.
-const HOSTED_APK_VERSION_CODE=70;
-const HOSTED_APK_VERSION_NAME='7.9';
+const HOSTED_APK_VERSION_CODE=71;
+const HOSTED_APK_VERSION_NAME='8.0';
 const HOSTED_APK_PATHS=[path.join(__dirname,'jo-data.apk'),path.join(__dirname,'public','jo-data.apk')];
 function hostedApkFile(){return HOSTED_APK_PATHS.find(f=>{try{return fs.statSync(f).isFile();}catch(e){return false;}})||'';}
 const CORS_ALLOWED_ORIGINS=String(process.env.CORS_ALLOWED_ORIGINS||'').split(',').map(s=>s.trim()).filter(Boolean);
@@ -196,7 +229,7 @@ function rollbackToLastPersisted(){
   try{
     db=JSON.parse(lastPersistedDbJson);
     for(const field of ['accounts','activityTransactions','idempotency','welcomeGiftDevices',
-      'phoneOtps','phoneVerificationRequests','pendingRegistrations','paidOrderConfirmations'])
+      'phoneOtps','phoneVerificationRequests','telegramVerifications','pendingRegistrations','paidOrderConfirmations'])
       db[field]=nullProtoMap(db[field]);
     db.presence={};
     return true;
@@ -469,7 +502,7 @@ function emptyCatalog(){
 function freshDb(catalog){
   return {catalog:catalog||emptyCatalog(),accounts:Object.create(null),orders:[],redemptions:[],
     presence:{},activityTransactions:Object.create(null),idempotency:Object.create(null),
-    welcomeGiftDevices:Object.create(null),phoneOtps:Object.create(null),phoneVerificationRequests:Object.create(null),pendingRegistrations:Object.create(null),paidOrderConfirmations:Object.create(null),catalogBackup:null,
+    welcomeGiftDevices:Object.create(null),phoneOtps:Object.create(null),phoneVerificationRequests:Object.create(null),telegramVerifications:Object.create(null),pendingRegistrations:Object.create(null),paidOrderConfirmations:Object.create(null),catalogBackup:null,
     appUpdate:{latestVersionCode:0,latestVersionName:'',downloadUrl:''}};
 }
 function tryLoadJsonFile(file){
@@ -532,6 +565,7 @@ db.idempotency=nullProtoMap(db.idempotency);
 db.welcomeGiftDevices=nullProtoMap(db.welcomeGiftDevices);
 db.phoneOtps=nullProtoMap(db.phoneOtps);
 db.phoneVerificationRequests=nullProtoMap(db.phoneVerificationRequests);
+db.telegramVerifications=nullProtoMap(db.telegramVerifications);
 db.pendingRegistrations=nullProtoMap(db.pendingRegistrations);
 db.paidOrderConfirmations=nullProtoMap(db.paidOrderConfirmations);
 if(!isPlainObject(db.catalogBackup)||!isPlainObject(db.catalogBackup.catalog))db.catalogBackup=null;
@@ -651,6 +685,27 @@ db.appUpdate=normalizeAppUpdate(db.appUpdate);
         existingAccount:v.existingAccount===true,
         createdAt:Number(v.createdAt)||now,expiresAt};
       if(key!==newKey)delete db.pendingRegistrations[key];
+    }
+  }
+  // روابط إثبات تيليجرام: هاش فقط وصلاحية قصيرة مربوطة بالرقم والجهاز.
+  // أي شكل غريب أو منتهي يتشال، وسجل الطلبات اليومي يفضل لحد اليوم.
+  {
+    const now=Date.now();
+    for(const [key,v] of Object.entries(db.telegramVerifications)){
+      const phone=normalizePhone(v&&v.phone);
+      const deviceId=v&&typeof v.deviceId==='string'?validDeviceId(v.deviceId):'';
+      if(!phone||!isPlainObject(v)||!deviceId||!/^[a-f0-9]{64}$/.test(key)){delete db.telegramVerifications[key];continue;}
+      const requests=Array.isArray(v.requests)?v.requests.filter(t=>Number.isFinite(Number(t))&&now-Number(t)<24*60*60*1000).slice(-10):[];
+      const expiresAt=Number(v.expiresAt)||0;
+      if(expiresAt<=now||v.used===true){
+        if(requests.length)db.telegramVerifications[key]={phone,deviceId,requests};
+        else delete db.telegramVerifications[key];
+        continue;
+      }
+      db.telegramVerifications[key]={phone,deviceId:deviceId.slice(0,128),
+        createdAt:Number(v.createdAt)||now,expiresAt,requests,
+        telegramUserId:Number.isSafeInteger(Number(v.telegramUserId))?Number(v.telegramUserId):0,
+        telegramChatId:Number.isSafeInteger(Number(v.telegramChatId))?Number(v.telegramChatId):0};
     }
   }
   // إعدادات كتالوج محفوظة من قبل قفل الإعدادات: نشيل أي تحويل/خصم مخالف بدل ما يفضل شغال.
@@ -979,7 +1034,7 @@ function safeEqual(a,b){
   const y=crypto.createHash('sha256').update(String(b||'')).digest();
   return String(b||'').length>0&&crypto.timingSafeEqual(x,y);
 }
-function isOwner(req){return !!OWNER_TOKEN&&safeEqual(req.headers.authorization||'','Bearer '+OWNER_TOKEN);}
+function isOwner(req){return OWNER_TOKEN_VALID&&safeEqual(req.headers.authorization||'','Bearer '+OWNER_TOKEN);}
 // توحيد أرقام الموبايل المصرية: بادئات 010/011/012/015 فقط، و+20 والمسافات والأرقام العربية لا تصنع حسابًا آخر.
 function normalizePhone(value){
   if(typeof value!=='string'&&typeof value!=='number')return '';
@@ -1079,6 +1134,55 @@ function freeVerificationPayload(phone,record){
     createdAt:new Date(record.createdAt).toISOString(),expiresAt:new Date(record.expiresAt).toISOString(),
     expiresInSeconds:Math.max(0,Math.floor((record.expiresAt-Date.now())/1000))};
 }
+// ---------- إثبات تيليجرام التلقائي ----------
+function telegramTokenHash(token){
+  return crypto.createHash('sha256').update('jo-data-telegram|'+String(token||'')).digest('hex');
+}
+function telegramRecords(phone){
+  return Object.entries(db.telegramVerifications)
+    .filter(([,r])=>isPlainObject(r)&&normalizePhone(r.phone)===phone)
+    .map(([key,record])=>({key,record}));
+}
+function activeTelegramVerification(phone,now,deviceId){
+  const at=now||Date.now();
+  const found=telegramRecords(phone).find(({record:r})=>
+    Number(r.expiresAt)>at&&r.used!==true&&(!deviceId||r.deviceId===deviceId));
+  return found?found.record:null;
+}
+function deleteTelegramVerificationsForPhone(phone){
+  for(const {key} of telegramRecords(phone))delete db.telegramVerifications[key];
+}
+function pruneTelegramVerifications(now){
+  const at=now||Date.now();
+  for(const [key,record] of Object.entries(db.telegramVerifications)){
+    if(!isPlainObject(record)){delete db.telegramVerifications[key];continue;}
+    record.requests=Array.isArray(record.requests)?record.requests.filter(t=>at-Number(t)<24*60*60*1000):[];
+    if(Number(record.expiresAt)<=at||record.used===true){
+      delete record.expiresAt;delete record.createdAt;delete record.used;
+      delete record.telegramUserId;delete record.telegramChatId;
+    }
+    if(!record.expiresAt&&!record.requests.length)delete db.telegramVerifications[key];
+  }
+}
+// رد البوت على تيليجرام بس؛ المفتاح في العنوان ولا يُطبع أبدًا في اللوج.
+function telegramSendMessage(chatId,text,extra){
+  return new Promise((resolve)=>{
+    let url;
+    try{url=new URL(TELEGRAM_API_BASE_URL+'/bot'+TELEGRAM_BOT_TOKEN+'/sendMessage');}
+    catch(e){resolve(false);return;}
+    const payload=JSON.stringify(Object.assign({chat_id:chatId,text},extra||{}));
+    const lib=url.protocol==='https:'?https:http;
+    const request=lib.request(url,{method:'POST',timeout:10000,headers:{
+      'Content-Type':'application/json','Content-Length':Buffer.byteLength(payload),
+    }},(response)=>{
+      response.resume();
+      response.on('end',()=>resolve(response.statusCode>=200&&response.statusCode<300));
+    });
+    request.on('timeout',()=>{request.destroy();resolve(false);});
+    request.on('error',()=>resolve(false));
+    request.end(payload);
+  });
+}
 function publicAccount(a){
   const today=resetDailyCounters(a);
   const stats=referralStats(a);
@@ -1086,7 +1190,7 @@ function publicAccount(a){
   // منقّاة في ensureAccountFields، وبلا أي معرّف جهاز أو سر في الرد.
   return {phone:a.phone,name:a.name||'',coins:a.coins,earnedCoins:a.earnedCoins,purchasedCoins:a.purchasedCoins,pendingCoins:a.pendingCoins,refCode:a.refCode,
     referrals:a.referrals,invitedCount:stats.invitedCount,pendingReferralCount:stats.pendingCount,
-    referralStats:stats,phoneVerified:isVerified(a),whatsappOtpAvailable:whatsappOtpConfigured(),freeWhatsappVerificationAvailable:true,phoneVerificationPending:!!activeFreeVerificationForAccount(a),
+    referralStats:stats,phoneVerified:isVerified(a),whatsappOtpAvailable:whatsappOtpConfigured(),freeWhatsappVerificationAvailable:true,telegramVerificationAvailable:telegramConfigured(),phoneVerificationPending:!!activeFreeVerificationForAccount(a),
     confirmedActivity:a.confirmedActivity,
     activityId:a.activityId,dailyEarned:a.dailyEarned,dailyEarnedDate:a.dailyEarnedDate,
     activityToday:a.activityToday,wheelSpinsToday:a.wheelSpinsToday,
@@ -1095,17 +1199,86 @@ function publicAccount(a){
     referralPending:!!a.referralPending,welcomeGiftClaimed:!!a.welcomeGiftClaimedAt,createdAt:a.createdAt||'',
     deviceBound:!!a.deviceId,pendingVerification:false,registrationPending:false};
 }
+// ---------- الرقم الأساسي لكل جهاز (تركاية محمد) ----------
+// أول رقم يكمل التسجيل وإثبات الرقم يبقى الرقم الأساسي للجهاز ويتربط
+// بيه، وأي رقم تاني من نفس الجهاز يترفض تلقائيًا برسالة مريحة من غير
+// كشف الرقم الأساسي كامل (آخر رقمين بس). كود الإثبات للرقم الأساسي بس،
+// ومحاولة رقم تاني لا تستهلك حد الأساسي ولا تمسح كوده. الحسابات القديمة
+// المكررة من نفس الجهاز تتعلم في اللوحة كمحتاجة قرار محمد، من غير حذف
+// ولا موافقة تلقائية على أي حساب.
+function accountsOnDevice(deviceId){
+  if(!deviceId)return [];
+  return Object.values(db.accounts).filter(a=>a&&a.deviceId===deviceId);
+}
+function primaryAccountForDevice(deviceId){
+  const list=accountsOnDevice(deviceId);
+  if(!list.length)return null;
+  const verified=list.filter(a=>isVerified(a));
+  const pool=verified.length?verified:list;
+  return pool.slice().sort((x,y)=>String(x.verifiedAt||x.createdAt||'').localeCompare(String(y.verifiedAt||y.createdAt||'')))[0];
+}
+function duplicateDeviceInfo(a){
+  if(!a||!a.deviceId)return {duplicateDevice:false,isDevicePrimary:false,devicePrimaryPhone:'',duplicateNeedsOwnerDecision:false};
+  const list=accountsOnDevice(a.deviceId);
+  const primary=primaryAccountForDevice(a.deviceId);
+  const duplicate=list.length>1;
+  return {duplicateDevice:duplicate,isDevicePrimary:!!primary&&primary.phone===a.phone,
+    devicePrimaryPhone:duplicate&&primary?primary.phone:'',
+    duplicateNeedsOwnerDecision:duplicate&&!!primary&&primary.phone!==a.phone};
+}
+function duplicateDeviceGroups(){
+  const byDevice=new Map();
+  for(const a of Object.values(db.accounts)){
+    if(!a||!a.deviceId)continue;
+    if(!byDevice.has(a.deviceId))byDevice.set(a.deviceId,[]);
+    byDevice.get(a.deviceId).push(a);
+  }
+  const groups=[];
+  for(const list of byDevice.values()){
+    if(list.length<2)continue;
+    const primary=primaryAccountForDevice(list[0].deviceId);
+    groups.push({primaryPhone:primary?primary.phone:'',phones:list.map(a=>a.phone),
+      needsOwnerDecision:true});
+  }
+  return groups;
+}
+function maskedPrimaryPhone(phone){
+  const p=normalizePhone(phone)||String(phone||'');
+  return p.length>=5?p.slice(0,3)+'••••'+p.slice(-2):'••••';
+}
+function devicePrimaryMessage(primaryPhone){
+  return 'الجهاز ده مسجل برقم أساسي (ينتهي بـ'+maskedPrimaryPhone(primaryPhone).slice(-2)+') 👑 كل جهاز ليه رقم أساسي واحد بس عشان نحمي حسابك وكوينزك. ادخل برقمك الأساسي، ولو غيّرت رقمك كلّمنا واتساب وهنساعدك.';
+}
+function sendDevicePrimaryReject(req,res,primaryPhone,code){
+  return send(req,res,409,{error:devicePrimaryMessage(primaryPhone),
+    code:code||'device_primary_number',primaryPhoneMasked:maskedPrimaryPhone(primaryPhone)});
+}
+// تسجيل معلق برقم بدأ إثباته فعلًا (ليه كود شغال): ده مرشح الرقم الأساسي،
+// وأي رقم تاني من نفس الجهاز يترفض لحد ما يكمل، من غير مسح كوده أو حدّه.
+function pendingPrimaryForDevice(deviceId,exceptPhone){
+  prunePendingRegistrations();
+  for(const v of Object.values(db.pendingRegistrations)){
+    if(!isPlainObject(v)||v.deviceId!==deviceId)continue;
+    const phone=normalizePhone(v.phone);
+    if(!phone||phone===exceptPhone)continue;
+    if(activeFreeVerification(phone,Date.now(),deviceId)||activeTelegramVerification(phone,Date.now(),deviceId))return v;
+  }
+  return null;
+}
 function adminAccount(a,statsMap){
   resetDailyCounters(a);
   const stats=referralStats(a,statsMap);
   const freeRecord=activeFreeVerificationForAccount(a);
   return {phone:a.phone,name:a.name||'',coins:a.coins,earnedCoins:a.earnedCoins,purchasedCoins:a.purchasedCoins,pendingCoins:a.pendingCoins,
     phoneVerified:isVerified(a),
+    phoneVerifiedMethod:typeof a.phoneVerifiedMethod==='string'?a.phoneVerifiedMethod:'',
+    telegramVerificationPending:!!activeTelegramVerification(a.phone,Date.now(),a.deviceId),
     freeVerification:freeRecord?{code:freeRecord.code,createdAt:new Date(freeRecord.createdAt).toISOString(),
       expiresAt:new Date(freeRecord.expiresAt).toISOString()}:null,
     confirmedActivity:a.confirmedActivity,referrals:a.referrals,
     invitedCount:stats.invitedCount,pendingReferralCount:stats.pendingCount,
-    welcomeGiftClaimed:!!a.welcomeGiftClaimedAt,createdAt:a.createdAt||''};
+    welcomeGiftClaimed:!!a.welcomeGiftClaimedAt,createdAt:a.createdAt||'',
+    ...duplicateDeviceInfo(a)};
 }
 // ---------- إثبات الرقم قبل ربط الحساب بالجهاز (7.6) ----------
 // التسجيل الجديد لا ينشئ حسابًا ولا يربط جهازًا ولا يحجز الرقم: يبقى
@@ -1135,7 +1308,7 @@ function publicPendingAccount(pending){
     pendingCoins:0,refCode:'',referrals:0,invitedCount:0,pendingReferralCount:0,
     referralStats:{unlocked:0,earnedCoins:0,pendingCoins:0,pendingFromInvites:0,pendingFromFriend:0,recent:[],invited:0,invitedCount:0,pending:0,pendingCount:0},
     phoneVerified:false,whatsappOtpAvailable:whatsappOtpConfigured(),
-    freeWhatsappVerificationAvailable:true,
+    freeWhatsappVerificationAvailable:true,telegramVerificationAvailable:telegramConfigured(),
     phoneVerificationPending:!!activeFreeVerification(pending.phone,Date.now(),pending.deviceId),
     confirmedActivity:0,activityId:'',dailyEarned:0,dailyEarnedDate:cairoDay(),
     activityToday:0,wheelSpinsToday:0,dailyGiftStreak:0,dailyGiftClaimedToday:false,
@@ -1155,6 +1328,8 @@ function adminPendingRegistration(pending){
       expiresAt:new Date(freeRecord.expiresAt).toISOString()}:null,
     confirmedActivity:0,referrals:0,invitedCount:0,pendingReferralCount:0,
     welcomeGiftClaimed:false,
+    duplicateDevice:!!primaryAccountForDevice(pending.deviceId),
+    duplicateNeedsOwnerDecision:!!primaryAccountForDevice(pending.deviceId),
     createdAt:new Date(pending.createdAt||Date.now()).toISOString()};
 }
 // إتمام التسجيل بعد إثبات الرقم: إنشاء الحساب أو ربط الموجود المفكوك
@@ -1166,7 +1341,7 @@ function finalizePendingRegistration(pending,method){
   if(acc&&acc.deviceId&&acc.deviceId!==deviceId)
     return {error:'account already registered on another device'};
   const other=Object.values(db.accounts).find(a=>a!==acc&&a.deviceId===deviceId);
-  if(other)return {error:'device already registered'};
+  if(other)return {error:devicePrimaryMessage(other.phone),code:'device_primary_number',primaryPhoneMasked:maskedPrimaryPhone(other.phone)};
   const isNew=!acc;
   if(isNew){
     acc=ensureAccountFields({phone,deviceId,name:pending.name||'',coins:0,pendingCoins:0,
@@ -1193,7 +1368,7 @@ function finalizePendingRegistration(pending,method){
     }else{attachReferral(acc,owner);referralStatus='pending';}
   }
   deletePendingRegistrationsForPhone(phone);
-  deleteFreeVerificationsForPhone(phone);
+  deleteFreeVerificationsForPhone(phone);deleteTelegramVerificationsForPhone(phone);
   delete db.phoneOtps[phone];
   applyStoredPaidOrderFlag(acc);
   tryUnlockReferral(acc);tryUnlockReferralsForOwner(acc);
@@ -1297,7 +1472,7 @@ function rateLimited(req,key,limit,windowMs){
 const ownerAuthByIp=new Map();
 let ownerGlobalFails={start:0,count:0};
 async function requireOwner(req,res){
-  if(!OWNER_TOKEN){send(req,res,401,{error:'unauthorized'});return false;}
+  if(!OWNER_TOKEN_VALID){send(req,res,503,{error:OWNER_AUTH_MESSAGE,code:'owner_token_'+OWNER_AUTH_STATUS.replace('-','_')});return false;}
   // طلب من غير توكن أصلًا ليس محاولة تخمين: 401 فوري من غير عدّ ولا قفل،
   // وإلا قفلت طلبات مجهولة (فحص/مسح) لوحة المالك على IP مشترك (CGNAT) حتى بالتوكن الصحيح.
   // التخمين الحقيقي لازم يبعت Authorization، فهو وحده الذي يُعدّ ويُقفل.
@@ -1771,7 +1946,7 @@ const server=http.createServer(async(req,res)=>{
       const catalogBundles=CARRIER_KEYS.reduce((n,k)=>n+((db.catalog.carriers[k]||{}).bundles||[]).length,0);
       // الاسترجاع من النسخة الاحتياطية خدمة شغالة (ok) مع بقاء الحالة ظاهرة
       // للتشخيص في storage؛ البداية الفاضية بعد عزل التالف تظل ok:false تنبيهًا للمالك.
-      return send(req,res,200,{ok:(storageStatus==='ok'||storageStatus==='recovered-from-backup')&&catalogBundles>0,app:'JO Data',online:onlineCount(),storage:storageStatus,catalogVersion:db.catalog.version||0,dailyGiftStreakRewards:DAILY_GIFT_STREAK_REWARDS,wheelMaxSpinsPerDay:WHEEL_MAX_SPINS_PER_DAY,wheelActivityPerSpin:WHEEL_ACTIVITY_PER_SPIN,wheelPrizeCoins:WHEEL_PRIZE_COINS});
+      return send(req,res,200,{ok:(storageStatus==='ok'||storageStatus==='recovered-from-backup')&&catalogBundles>0&&OWNER_TOKEN_VALID,ownerAuth:OWNER_AUTH_STATUS,ownerAuthMessage:OWNER_AUTH_MESSAGE,app:'JO Data',online:onlineCount(),storage:storageStatus,catalogVersion:db.catalog.version||0,dailyGiftStreakRewards:DAILY_GIFT_STREAK_REWARDS,wheelMaxSpinsPerDay:WHEEL_MAX_SPINS_PER_DAY,wheelActivityPerSpin:WHEEL_ACTIVITY_PER_SPIN,wheelPrizeCoins:WHEEL_PRIZE_COINS});
     }
     // إصدار التطبيق: التطبيق يقارن رقمه بالنسخة المستضافة المعلنة تلقائيًا،
     // ويعرض تنبيهًا اختياريًا بس لو في نسخة أحدث ورابط تنزيل https حقيقي.
@@ -1891,6 +2066,9 @@ const server=http.createServer(async(req,res)=>{
       if(!deviceId)return send(req,res,400,{error:'deviceId required'});
       if(rateLimitedKey('register-phone:'+phone,30,60*60*1000))return send(req,res,429,{error:'too many requests'});
       const existing=findAccount(phone);
+      const devicePrimary=primaryAccountForDevice(deviceId);
+      if(devicePrimary&&devicePrimary.phone!==phone)
+        return sendDevicePrimaryReject(req,res,devicePrimary.phone);
       if(existing&&existing.deviceId===deviceId){
         // حساب حالي مربوط بنفس الجهاز (متحقق أو قديم): زي ما هو بالظبط.
         // معرفة معرّف الجهاز المربوط نفسه هي الإثبات هنا، والرد من غير
@@ -1902,10 +2080,12 @@ const server=http.createServer(async(req,res)=>{
         if(changedExisting)save();
         return send(req,res,200,{account:publicAccount(a)});
       }
-      // جهاز مربوط بحساب تاني: الرد ده عن الجهاز اللي العميل باعته بنفسه
-      // (حساب واحد لكل جهاز) وموحّد مهما كان الرقم، فلا يكشف وجود الرقم.
-      if(Object.values(db.accounts).some(a=>a.deviceId===deviceId))
-        return send(req,res,409,{error:'device already registered'});
+      // رقم بدأ إثباته من الجهاز ده: أي رقم تاني يترفض تلقائيًا وكود
+      // الرقم الأول وحدّه يفضلوا زي ما هما. تصحيح رقم لسه ما طلبش كود
+      // مسموح، عشان غلطة كتابة ما تقفلش العميل أسبوع.
+      const pendingPrimary=pendingPrimaryForDevice(deviceId,phone);
+      if(pendingPrimary)
+        return sendDevicePrimaryReject(req,res,pendingPrimary.phone,'device_primary_pending');
       // أي رقم تاني — جديد، أو حساب موجود مفكوك الربط، أو مربوط بجهاز
       // تاني — بياخد نفس رد التسجيل المعلق بالظبط (202 ونفس الشكل ومن
       // غير existing)، فالرد لا يكشف هل الرقم مسجل أصلًا. التعارض
@@ -1947,7 +2127,8 @@ const server=http.createServer(async(req,res)=>{
       const statsMap=buildReferralStatsMap();
       prunePendingRegistrations();
       return send(req,res,200,{accounts:Object.values(db.accounts).map(a=>adminAccount(a,statsMap)),
-        pendingRegistrations:Object.values(db.pendingRegistrations).map(adminPendingRegistration)});
+        pendingRegistrations:Object.values(db.pendingRegistrations).map(adminPendingRegistration),
+        duplicateDeviceGroups:duplicateDeviceGroups(),telegramVerificationAvailable:telegramConfigured()});
     }
     if(p==='/api/account'&&req.method==='GET'){
       const phoneParam=u.searchParams.get('phone')||'';
@@ -1986,6 +2167,14 @@ const server=http.createServer(async(req,res)=>{
       const deviceId=validDeviceId(b.deviceId);
       const boundAccount=acc&&deviceId&&acc.deviceId===deviceId?acc:null;
       const pending=deviceId?findPendingRegistration(phone,deviceId):null;
+      // كود الإثبات للرقم الأساسي بس: محاولة رقم تاني من نفس الجهاز
+      // تترفض قبل أي استهلاك لحد الطلبات أو مسح لكود الأساسي.
+      const primaryForCode=deviceId?primaryAccountForDevice(deviceId):null;
+      if(primaryForCode&&primaryForCode.phone!==phone)
+        return sendDevicePrimaryReject(req,res,primaryForCode.phone);
+      const pendingPrimaryForCode=deviceId?pendingPrimaryForDevice(deviceId,phone):null;
+      if(pendingPrimaryForCode)
+        return sendDevicePrimaryReject(req,res,pendingPrimaryForCode.phone,'device_primary_pending');
       if(!boundAccount&&!pending)
         return send(req,res,404,{error:'افتح حساب الكوينز برقمك من جهازك الأول',code:'account_not_found'});
       if(boundAccount){
@@ -2044,6 +2233,163 @@ const server=http.createServer(async(req,res)=>{
       return send(req,res,200,{ok:true,verified:false,pending:false,expired:true,
         pendingVerification:!!pending,account:shownAccount});
     }
+    // إثبات تيليجرام التلقائي المجاني: رمز ربط مرة واحدة قصير العمر
+    // للرقم الأساسي بس. مقفول بأمان لحد ما محمد يحط مفتاح البوت بنفسه
+    // في متغيرات السيرفر؛ واتساب يفضل اختيار تاني بموافقة مرة واحدة.
+    if(p==='/api/phone-verification/telegram-request'&&req.method==='POST'){
+      const b=await body(req);
+      const phone=normalizePhone(b.phone);
+      if(rateLimited(req,'phone-telegram-verification-request',60,60*60*1000)||
+         rateLimitedKey('phone-telegram-verification-request-phone:'+phone+':'+clientIp(req),20,60*60*1000))
+        return send(req,res,429,{error:'طلبات كتير، استنى شوية وجرّب تاني',code:'too_many_requests'});
+      if(!telegramConfigured())
+        return send(req,res,503,{error:'إثبات الرقم من تيليجرام هيتفتح قريبًا، أكّد رقمك من واتساب دلوقتي',code:'telegram_verification_not_available'});
+      const acc=findAccount(phone);
+      const deviceId=validDeviceId(b.deviceId);
+      const boundAccount=acc&&deviceId&&acc.deviceId===deviceId?acc:null;
+      const pending=deviceId?findPendingRegistration(phone,deviceId):null;
+      const primaryForTelegram=deviceId?primaryAccountForDevice(deviceId):null;
+      if(primaryForTelegram&&primaryForTelegram.phone!==phone)
+        return sendDevicePrimaryReject(req,res,primaryForTelegram.phone);
+      const pendingPrimaryForTelegram=deviceId?pendingPrimaryForDevice(deviceId,phone):null;
+      if(pendingPrimaryForTelegram)
+        return sendDevicePrimaryReject(req,res,pendingPrimaryForTelegram.phone,'device_primary_pending');
+      if(!boundAccount&&!pending)
+        return send(req,res,404,{error:'افتح حساب الكوينز برقمك من جهازك الأول',code:'account_not_found'});
+      if(boundAccount){
+        ensureAccountFields(boundAccount);
+        if(isVerified(boundAccount))
+          return send(req,res,200,{ok:true,alreadyVerified:true,account:publicAccount(boundAccount)});
+        if(duplicateDeviceInfo(boundAccount).duplicateNeedsOwnerDecision)
+          return send(req,res,409,{error:'الحساب ده مكرر من نفس الجهاز ومحتاج قرار صاحب المتجر الأول، كلّمنا واتساب وهنساعدك',code:'duplicate_device_needs_decision'});
+      }
+      const now=Date.now();
+      pruneTelegramVerifications(now);
+      const previousRequests=telegramRecords(phone)
+        .filter(({record:r})=>r.deviceId===deviceId)
+        .flatMap(({record:r})=>Array.isArray(r.requests)?r.requests:[]);
+      if(previousRequests.length>=TELEGRAM_MAX_REQUESTS_PER_DAY)
+        return send(req,res,429,{error:'وصلت لحد طلبات إثبات الرقم النهاردة، جرّب بكرة أو كلّمنا واتساب',code:'telegram_verification_daily_limit'});
+      // رمز جديد يلغي أي رمز قديم لنفس الرقم والجهاز: رابط واحد شغال بس.
+      for(const {key,record} of telegramRecords(phone))
+        if(record.deviceId===deviceId)delete db.telegramVerifications[key];
+      const token=crypto.randomBytes(24).toString('base64url');
+      db.telegramVerifications[telegramTokenHash(token)]={phone,deviceId,createdAt:now,
+        expiresAt:now+TELEGRAM_LINK_TTL_MS,requests:[...previousRequests,now],
+        telegramUserId:0,telegramChatId:0};
+      save();
+      return send(req,res,200,{ok:true,pendingVerification:!!pending,
+        telegramUrl:'https://t.me/'+TELEGRAM_BOT_USERNAME+'?start='+token,
+        expiresAt:new Date(now+TELEGRAM_LINK_TTL_MS).toISOString(),
+        expiresInSeconds:Math.floor(TELEGRAM_LINK_TTL_MS/1000)});
+    }
+    // ويب هوك بوت تيليجرام: سر الويب هوك في الهيدر الرسمي، ومشاركة
+    // الرقم بالزر الرسمي بس. الرقم المشارك لازم يكون رقم الحساب الأساسي
+    // نفسه ومن نفس مستخدم تيليجرام اللي فتح الرابط، وإلا رفض من غير
+    // كشف أي بيانات. الرد دايمًا 200 لتيليجرام عشان ما يعيدش الإرسال.
+    if(p==='/api/telegram/webhook'&&req.method==='POST'){
+      if(rateLimited(req,'telegram-webhook',600,60*1000))
+        return send(req,res,429,{error:'too many requests'});
+      if(!telegramConfigured())
+        return send(req,res,503,{error:'telegram verification not available',code:'telegram_verification_not_available'});
+      const secret=String(req.headers['x-telegram-bot-api-secret-token']||'');
+      const secretOk=secret.length===TELEGRAM_WEBHOOK_SECRET.length&&
+        crypto.timingSafeEqual(Buffer.from(secret),Buffer.from(TELEGRAM_WEBHOOK_SECRET));
+      if(!secretOk)return send(req,res,401,{error:'unauthorized'});
+      const update=await body(req);
+      const message=isPlainObject(update.message)?update.message:null;
+      const chatId=message&&isPlainObject(message.chat)&&Number.isSafeInteger(Number(message.chat.id))?Number(message.chat.id):0;
+      const fromId=message&&isPlainObject(message.from)&&Number.isSafeInteger(Number(message.from.id))?Number(message.from.id):0;
+      const reply=async(text,extra)=>{if(chatId)await telegramSendMessage(chatId,text,extra);};
+      const shareKeyboard={reply_markup:{keyboard:[[{text:'📱 شارك رقم تليفونك',request_contact:true}]],
+        resize_keyboard:true,one_time_keyboard:true}};
+      const removeKeyboard={reply_markup:{remove_keyboard:true}};
+      if(!message||!chatId||!fromId)return send(req,res,200,{ok:true});
+      const now=Date.now();
+      pruneTelegramVerifications(now);
+      const text=typeof message.text==='string'?message.text.trim():'';
+      const startMatch=text.match(/^\/start(?:@[A-Za-z0-9_]+)?\s+([A-Za-z0-9_-]{20,64})$/);
+      if(text.startsWith('/start')&&!startMatch){
+        await reply('أهلًا بيك في JO Data 👑 افتح التطبيق ودوس زر إثبات تيليجرام عشان نأكد رقمك تلقائيًا.',removeKeyboard);
+        return send(req,res,200,{ok:true});
+      }
+      if(startMatch){
+        const key=telegramTokenHash(startMatch[1]);
+        const record=db.telegramVerifications[key];
+        if(!isPlainObject(record)||Number(record.expiresAt)<=now||record.used===true){
+          await reply('رابط الإثبات انتهى أو اتستخدم قبل كده. ارجع للتطبيق ودوس زر إثبات تيليجرام تاني عشان يوصلك رابط جديد.',removeKeyboard);
+          return send(req,res,200,{ok:true});
+        }
+        // أول مستخدم يفتح الرابط يتربط بيه؛ أي مستخدم تاني مرفوض.
+        if(record.telegramUserId&&record.telegramUserId!==fromId){
+          await reply('رابط الإثبات ده مش ليك. افتح التطبيق من جهازك ودوس زر إثبات تيليجرام عشان يوصلك رابطك.',removeKeyboard);
+          return send(req,res,200,{ok:true});
+        }
+        record.telegramUserId=fromId;record.telegramChatId=chatId;save();
+        await reply('أهلًا بيك في JO Data 👑 دوس زر «شارك رقم تليفونك» اللي تحت عشان نأكد رقمك تلقائيًا. لازم الرقم يكون هو رقم حسابك الأساسي نفسه.',shareKeyboard);
+        return send(req,res,200,{ok:true});
+      }
+      if(isPlainObject(message.contact)){
+        const contact=message.contact;
+        // مشاركة رقم حد تاني (من جهات الاتصال) مرفوضة: لازم user_id
+        // يكون هو مرسل الرسالة نفسه، يعني الرقم رقمه هو على تيليجرام.
+        if(Number(contact.user_id)!==fromId){
+          await reply('لازم تشارك رقمك إنت من زر «شارك رقم تليفونك»، مش رقم حد تاني.',shareKeyboard);
+          return send(req,res,200,{ok:true});
+        }
+        const entry=Object.entries(db.telegramVerifications).find(([,r])=>
+          isPlainObject(r)&&r.telegramUserId===fromId&&r.telegramChatId===chatId&&
+          Number(r.expiresAt)>now&&r.used!==true);
+        if(!entry){
+          await reply('رابط الإثبات انتهى أو اتستخدم قبل كده. ارجع للتطبيق ودوس زر إثبات تيليجرام تاني عشان يوصلك رابط جديد.',removeKeyboard);
+          return send(req,res,200,{ok:true});
+        }
+        const [key,record]=entry;
+        const sharedPhone=normalizePhone(contact.phone_number);
+        // أي محاولة برقم مختلف تحرق الرابط، فمفيش تخمين ولا كشف بيانات.
+        delete db.telegramVerifications[key];
+        if(!sharedPhone||sharedPhone!==record.phone){
+          save();
+          await reply('الرقم اللي شاركته مش هو رقم حسابك الأساسي، فما اتأكدش حاجة. اتأكد إن تيليجرامك على نفس رقم حسابك، أو أكّد رقمك من واتساب في التطبيق.',removeKeyboard);
+          return send(req,res,200,{ok:true});
+        }
+        const phone=record.phone,deviceId=record.deviceId;
+        const acc=findAccount(phone);
+        const boundAccount=acc&&acc.deviceId===deviceId?acc:null;
+        const pending=findPendingRegistration(phone,deviceId);
+        const primary=primaryAccountForDevice(deviceId);
+        if((primary&&primary.phone!==phone)||(!boundAccount&&!pending)){
+          save();
+          await reply('معرفناش نأكد رقمك من الرابط ده. ارجع للتطبيق وجرّب تاني، أو كلّمنا واتساب وهنساعدك.',removeKeyboard);
+          return send(req,res,200,{ok:true});
+        }
+        if(pending){
+          const done=finalizePendingRegistration(pending,'telegram_contact');
+          if(done.error){
+            save();
+            await reply('رقمك اتأكد، بس الحساب مربوط بجهاز تاني. كلّمنا واتساب وهنساعدك تربطه بجهازك.',removeKeyboard);
+            return send(req,res,200,{ok:true});
+          }
+          save();
+          await reply('رقمك اتأكد ✓ ارجع لتطبيق JO Data وهتلاقي حسابك جاهز والدفع بالكوينز مفتوح.',removeKeyboard);
+          return send(req,res,200,{ok:true});
+        }
+        ensureAccountFields(boundAccount);
+        if(duplicateDeviceInfo(boundAccount).duplicateNeedsOwnerDecision){
+          save();
+          await reply('الحساب ده محتاج مراجعة صاحب المتجر الأول. كلّمنا واتساب وهنساعدك.',removeKeyboard);
+          return send(req,res,200,{ok:true});
+        }
+        boundAccount.phoneVerified=true;boundAccount.verifiedAt=new Date().toISOString();
+        boundAccount.phoneVerifiedMethod='telegram_contact';
+        deleteFreeVerificationsForPhone(phone);delete db.phoneOtps[phone];
+        tryUnlockReferral(boundAccount);tryUnlockReferralsForOwner(boundAccount);save();
+        await reply('رقمك اتأكد ✓ ارجع لتطبيق JO Data وهتلاقي الدفع بالكوينز مفتوح لحسابك.',removeKeyboard);
+        return send(req,res,200,{ok:true});
+      }
+      await reply('أهلًا بيك في JO Data 👑 افتح التطبيق ودوس زر إثبات تيليجرام عشان نأكد رقمك تلقائيًا.',removeKeyboard);
+      return send(req,res,200,{ok:true});
+    }
     // موافقة المالك على طلب الإثبات المجاني بعد ما يشوف الرسالة على واتساب
     // الأعمال ويتأكد إن رقم المرسل هو رقم الحساب نفسه والكود مطابق.
     // للتسجيل المعلق: الموافقة دي هي لحظة إنشاء الحساب وربطه بالجهاز.
@@ -2083,18 +2429,20 @@ const server=http.createServer(async(req,res)=>{
         return send(req,res,400,{error:'كود رسالة واتساب مش مطابق لطلب الإثبات',code:'free_verification_code_mismatch'});
       const pending=pendings.find(v=>v.deviceId===active.deviceId)||null;
       if(!pending&&acc&&isVerified(acc)&&acc.deviceId===active.deviceId){
-        deleteFreeVerificationsForPhone(phone);save();
+        deleteFreeVerificationsForPhone(phone);deleteTelegramVerificationsForPhone(phone);save();
         return send(req,res,200,{ok:true,alreadyVerified:true,account:adminAccount(acc)});
       }
       if(pending){
         const done=finalizePendingRegistration(pending,'whatsapp_free_owner_approved');
-        if(done.error)return send(req,res,409,{error:done.error,code:'registration_conflict'});
+        if(done.error)return send(req,res,409,{error:done.error,code:done.code||'registration_conflict',primaryPhoneMasked:done.primaryPhoneMasked||''});
         save();
         return send(req,res,200,{ok:true,verified:true,account:adminAccount(done.account),
           referralStatus:done.referralStatus});
       }
       if(!acc||acc.deviceId!==active.deviceId)
         return send(req,res,409,{error:'جهاز الحساب اتغير بعد طلب الإثبات، خلي العميل يطلب كود جديد',code:'free_verification_device_changed'});
+      if(duplicateDeviceInfo(acc).duplicateNeedsOwnerDecision)
+        return send(req,res,409,{error:'الحساب ده مكرر من نفس الجهاز ومحتاج قرارك الأول: الرقم الأساسي للجهاز هو '+duplicateDeviceInfo(acc).devicePrimaryPhone,code:'duplicate_device_needs_decision'});
       acc.phoneVerified=true;acc.verifiedAt=new Date().toISOString();
       acc.phoneVerifiedMethod='whatsapp_free_owner_approved';
       deleteFreeVerificationsForPhone(phone);delete db.phoneOtps[phone];
@@ -2137,6 +2485,12 @@ const server=http.createServer(async(req,res)=>{
       const deviceId=validDeviceId(b.deviceId);
       const boundAccount=acc&&deviceId&&acc.deviceId===deviceId?acc:null;
       const pending=deviceId?findPendingRegistration(phone,deviceId):null;
+      const primaryForOtp=deviceId?primaryAccountForDevice(deviceId):null;
+      if(primaryForOtp&&primaryForOtp.phone!==phone)
+        return sendDevicePrimaryReject(req,res,primaryForOtp.phone);
+      const pendingPrimaryForOtp=deviceId?pendingPrimaryForDevice(deviceId,phone):null;
+      if(pendingPrimaryForOtp)
+        return sendDevicePrimaryReject(req,res,pendingPrimaryForOtp.phone,'device_primary_pending');
       // رد موحّد لا يكشف هل الرقم مسجل أو مربوط بجهاز تاني.
       if(!boundAccount&&!pending)
         return send(req,res,404,{error:'افتح حساب الكوينز برقمك من جهازك الأول',code:'account_not_found'});
@@ -2222,7 +2576,7 @@ const server=http.createServer(async(req,res)=>{
       delete record.codeHash;delete record.deviceId;delete record.expiresAt;delete record.attempts;
       if(pending){
         const done=finalizePendingRegistration(pending,'whatsapp_otp');
-        if(done.error)return send(req,res,409,{error:done.error,code:'registration_conflict'});
+        if(done.error)return send(req,res,409,{error:done.error,code:done.code||'registration_conflict',primaryPhoneMasked:done.primaryPhoneMasked||''});
         save();
         return send(req,res,200,{ok:true,verified:true,account:publicAccount(done.account),
           referralStatus:done.referralStatus});
@@ -2243,10 +2597,12 @@ const server=http.createServer(async(req,res)=>{
       const a=findAccount(phonePart);
       if(!a)return send(req,res,409,{error:'التسجيل ده لسه منتظر إثبات الرقم من واتساب صاحب الرقم، وافق على طلب الإثبات من قائمة طلبات واتساب عشان الحساب يتنشئ ويتربط بجهازه',code:'pending_registration_needs_whatsapp'});
       ensureAccountFields(a);
+      if(duplicateDeviceInfo(a).duplicateNeedsOwnerDecision)
+        return send(req,res,409,{error:'الحساب ده مكرر من نفس الجهاز ومحتاج قرارك الأول: الرقم الأساسي للجهاز هو '+duplicateDeviceInfo(a).devicePrimaryPhone,code:'duplicate_device_needs_decision'});
       const alreadyVerified=isVerified(a);
       a.phoneVerified=true;
       if(!alreadyVerified){a.verifiedAt=new Date().toISOString();a.phoneVerifiedMethod='owner_manual';}
-      deleteFreeVerificationsForPhone(a.phone);delete db.phoneOtps[a.phone];
+      deleteFreeVerificationsForPhone(a.phone);deleteTelegramVerificationsForPhone(a.phone);delete db.phoneOtps[a.phone];
       tryUnlockReferral(a);tryUnlockReferralsForOwner(a);save();
       return send(req,res,200,{ok:true,alreadyVerified,account:adminAccount(a)});
     }
@@ -2278,7 +2634,7 @@ const server=http.createServer(async(req,res)=>{
         }
         // إلغاء كل صور الإثبات القديمة أيضًا، وإلا أعادها ensureAccountFields من deviceVerified/verified.
         acc.phoneVerified=false;acc.deviceVerified=false;acc.verified=false;
-        acc.verifiedAt='';acc.phoneVerifiedRevokedAt=new Date().toISOString();delete db.phoneOtps[acc.phone];deleteFreeVerificationsForPhone(acc.phone);
+        acc.verifiedAt='';acc.phoneVerifiedRevokedAt=new Date().toISOString();delete db.phoneOtps[acc.phone];deleteFreeVerificationsForPhone(acc.phone);deleteTelegramVerificationsForPhone(acc.phone);
         save();
         return send(req,res,200,{ok:true,unbound:true,phone:acc.phone,deviceId:'',
           previousDeviceId:acc.previousDeviceId||'',deviceUnboundAt:acc.deviceUnboundAt,
@@ -2291,7 +2647,7 @@ const server=http.createServer(async(req,res)=>{
         other.previousDeviceId=other.deviceId;other.deviceId='';
         other.deviceUnboundAt=new Date().toISOString();
         other.phoneVerified=false;other.deviceVerified=false;other.verified=false;
-        other.verifiedAt='';other.phoneVerifiedRevokedAt=new Date().toISOString();delete db.phoneOtps[other.phone];deleteFreeVerificationsForPhone(other.phone);
+        other.verifiedAt='';other.phoneVerifiedRevokedAt=new Date().toISOString();delete db.phoneOtps[other.phone];deleteFreeVerificationsForPhone(other.phone);deleteTelegramVerificationsForPhone(other.phone);
       }
       // بعد فك ربط سابق deviceId فارغ: نحتفظ بـpreviousDeviceId المسجل بدل مسحه.
       const deviceChanged=acc.deviceId!==newDeviceId;
@@ -2300,7 +2656,7 @@ const server=http.createServer(async(req,res)=>{
       acc.deviceReboundAt=new Date().toISOString();
       // أي طلب إثبات مربوط بالجهاز القديم يموت مع تغيير الجهاز، فلا يظهر
       // في اللوحة كود قديم لا يمكن الموافقة عليه ولا يلخبط العميل.
-      if(deviceChanged){delete db.phoneOtps[acc.phone];deleteFreeVerificationsForPhone(acc.phone);}
+      if(deviceChanged){delete db.phoneOtps[acc.phone];deleteFreeVerificationsForPhone(acc.phone);deleteTelegramVerificationsForPhone(acc.phone);}
       save();
       return send(req,res,200,{ok:true,phone:acc.phone,deviceId:newDeviceId,account:adminAccount(acc)});
     }

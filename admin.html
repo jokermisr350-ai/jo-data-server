@@ -168,6 +168,8 @@ label{font-weight:700}
     <section id="tab-accounts" class="card hidden" aria-labelledby="accountsTitle">
       <h2 id="accountsTitle">حسابات الكوينز وإثبات الرقم</h2>
       <p class="muted small">إثبات الرقم وحده لا يفتح كوينز الإحالة؛ تظل معلقة حتى 15 نشاطًا مؤكدًا أو أول طلب مدفوع مؤكد.</p>
+      <h3>إثبات تيليجرام التلقائي</h3>
+      <p class="muted small" id="telegramStatus">إثبات تيليجرام بيتم تلقائيًا لما العميل يشارك رقمه من البوت، من غير موافقة منك. الميزة مقفولة لحد ما تحط مفتاح البوت واسم البوت وسر الويب هوك في متغيرات Railway بنفسك.</p>
       <h3>طلبات إثبات واتساب المجانية</h3>
       <p class="muted small">العميل بيبعت رسالة جاهزة من واتسابه إلى رقم الدعم 01122164070. قبل الموافقة اتأكد من واتساب الأعمال إن رقم المرسل هو رقم الحساب نفسه وإن الكود في الرسالة مطابق للكود الظاهر هنا. لو الرقم أو الكود مختلف، ما توافقش.</p>
       <div id="freeVerificationList"></div>
@@ -374,6 +376,7 @@ function loadAll(silent){
     state.redemptions=Array.isArray(rs[1].data.redemptions)?rs[1].data.redemptions:[];
     state.accounts=Array.isArray(rs[2].data.accounts)?rs[2].data.accounts:[];
     state.pendingRegistrations=Array.isArray(rs[2].data.pendingRegistrations)?rs[2].data.pendingRegistrations:[];
+    state.telegramVerificationAvailable=rs[2].data.telegramVerificationAvailable===true;
     $('ordersRaw').textContent=JSON.stringify(rs[0].data,null,2);
     $('redsRaw').textContent=JSON.stringify(rs[1].data,null,2);
     $('accountsRaw').textContent=JSON.stringify(rs[2].data,null,2);
@@ -390,6 +393,10 @@ function renderSummary(){
   var pr=state.redemptions.filter(function(r){return r.status==='pending';}).length;
   var ua=state.accounts.filter(function(a){return !a.phoneVerified;}).length;
   var fv=state.accounts.concat(state.pendingRegistrations).filter(function(a){return a.freeVerification;}).length;
+  var tg=$('telegramStatus');
+  if(tg)tg.textContent=state.telegramVerificationAvailable
+    ?'إثبات تيليجرام شغال ✅ العميل بيشارك رقمه من البوت وبيتأكد تلقائيًا من غير موافقة منك، وواتساب اختيار تاني بموافقتك مرة واحدة.'
+    :'إثبات تيليجرام مقفول دلوقتي ⏳ هيشتغل أول ما تحط مفتاح البوت واسم البوت وسر الويب هوك في متغيرات Railway بنفسك، وواتساب شغال اختيار تاني بموافقتك مرة واحدة.';
   setBadge('badgeOrders',po);setBadge('badgeReds',pr);setBadge('badgeAccounts',fv);
   var s=$('summary');s.replaceChildren();
   [[po,'طلب معلق'],[pr,'استبدال معلق'],[fv,'طلب إثبات واتساب'],[ua,'حساب منتظر إثبات'],[state.pendingRegistrations.length,'تسجيل منتظر إثبات'],[state.accounts.length,'حساب مسجل']]
@@ -589,6 +596,7 @@ function renderFreeVerifications(){
     var left=el('span');left.appendChild(el('span','phone',a.phone||'—'));
     if(a.name)left.appendChild(document.createTextNode(' — '+a.name));
     head.appendChild(left);
+    if(a.duplicateNeedsOwnerDecision)head.appendChild(el('span','status pending','حساب مكرر من نفس الجهاز — محتاج قرارك ⚠️'));
     head.appendChild(el('span','status pending',a.pendingRegistration?(a.existingBoundToOtherDevice?'حساب موجود مربوط بجهاز تاني — بعد مطابقة الإثبات فك ربط الجهاز القديم الأول ⏳':a.existingAccount?'حساب موجود — هيتربط بجهازه بعد الإثبات ⏳':'تسجيل جديد — هيتنشئ ويتربط بعد الإثبات ⏳'):'مستني مطابقة واتساب ⏳'));
     card.appendChild(head);
     var g=el('div','grid');
@@ -598,7 +606,8 @@ function renderFreeVerifications(){
     field(g,'ينتهي',fmtTime(a.freeVerification.expiresAt));
     card.appendChild(g);
     var acts=el('div','actions');
-    acts.appendChild(actionBtn('✅ الرسالة من نفس الرقم والكود مطابق','ok',function(){approveFreeVerification(a);}));
+    if(a.duplicateNeedsOwnerDecision)acts.appendChild(el('span','muted small','الموافقة مقفولة لحد ما تقرر أنهو الرقم الأساسي للجهاز ده.'));
+    else acts.appendChild(actionBtn('✅ الرسالة من نفس الرقم والكود مطابق','ok',function(){approveFreeVerification(a);}));
     acts.appendChild(actionBtn('❌ رفض الطلب','danger',function(){rejectFreeVerification(a);}));
     card.appendChild(acts);
     box.appendChild(card);
@@ -666,6 +675,7 @@ function renderAccounts(){
     head.appendChild(left);
     head.appendChild(el('span','status '+(a.phoneVerified?'done':'pending'),
       a.phoneVerified?'الرقم مثبت ✅':'منتظر إثبات الرقم ⏳'));
+    if(a.duplicateDevice)head.appendChild(el('span','status pending',a.isDevicePrimary?'الرقم الأساسي للجهاز 👑':'حساب مكرر من نفس الجهاز — محتاج قرارك ⚠️'));
     card.appendChild(head);
     var g=el('div','grid');
     field(g,'الكوينز المتاحة',a.coins||0);
@@ -674,13 +684,19 @@ function renderAccounts(){
     field(g,'نشاط مؤكد',a.confirmedActivity||0);
     field(g,'إحالات',a.referrals||0);
     field(g,'تاريخ التسجيل',fmtTime(a.createdAt));
+    if(a.duplicateDevice&&a.devicePrimaryPhone)field(g,'الرقم الأساسي للجهاز',a.devicePrimaryPhone);
     if(a.freeVerification)field(g,'كود إثبات واتساب',a.freeVerification.code);
+    if(a.phoneVerified&&a.phoneVerifiedMethod==='telegram_contact')field(g,'طريقة الإثبات','تيليجرام تلقائيًا ✅');
+    if(a.telegramVerificationPending&&!a.phoneVerified)field(g,'إثبات تيليجرام','رابط الإثبات اتبعت للعميل ومستني يشارك رقمه ⏳');
     card.appendChild(g);
     var acts=el('div','actions');
-    if(a.freeVerification&&!a.phoneVerified)
-      acts.appendChild(actionBtn('✅ موافقة إثبات واتساب','ok',function(){approveFreeVerification(a);}));
-    if(!a.phoneVerified)
-      acts.appendChild(actionBtn('✅ إثبات الرقم','ok',function(){verifyPhone(a.phone);}));
+    if(a.duplicateNeedsOwnerDecision)acts.appendChild(el('span','muted small','إثبات الرقم مقفول لحد قرارك: ده حساب مكرر من نفس الجهاز.'));
+    else{
+      if(a.freeVerification&&!a.phoneVerified)
+        acts.appendChild(actionBtn('✅ موافقة إثبات واتساب','ok',function(){approveFreeVerification(a);}));
+      if(!a.phoneVerified)
+        acts.appendChild(actionBtn('✅ إثبات الرقم','ok',function(){verifyPhone(a.phone);}));
+    }
     acts.appendChild(actionBtn('📱 إعادة ربط جهاز','info',function(){
       $('rebindPhone').value=a.phone||'';$('rebindDevice').value='';
       $('rebindPhone').scrollIntoView({behavior:'smooth',block:'center'});
@@ -834,6 +850,7 @@ function saveAppUpdate(){
 function login(){
   var tok=$('tok').value.trim();
   if(!tok){toast('اكتب كلمة سر المالك أولًا.','err');return;}
+  if(tok.length<20){toast('كلمة سر المالك قصيرة ومرفوضة: لازم تكون 20 حرف على الأقل.','err');return;}
   state.token=tok;
   return runAction(function(){
     return loadAll(true).then(function(ok){

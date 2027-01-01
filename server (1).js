@@ -119,8 +119,8 @@ const CATALOG_SEED_FILE=process.env.CATALOG_SEED_FILE||path.join(__dirname,'cata
 // آلية الإصدار الثابتة: مع كل نسخة جديدة استبدل jo-data.apk وحدّث الرقمين دول
 // في نفس الـCommit/الرفع؛ بعد نشر Railway تُعلن تلقائيًا من /api/app-version
 // برابط الدومين، وتعرضها لوحة المالك للقراءة فقط من غير حفظ يدوي.
-const HOSTED_APK_VERSION_CODE=62;
-const HOSTED_APK_VERSION_NAME='7.1';
+const HOSTED_APK_VERSION_CODE=63;
+const HOSTED_APK_VERSION_NAME='7.2';
 const HOSTED_APK_PATHS=[path.join(__dirname,'jo-data.apk'),path.join(__dirname,'public','jo-data.apk')];
 function hostedApkFile(){return HOSTED_APK_PATHS.find(f=>{try{return fs.statSync(f).isFile();}catch(e){return false;}})||'';}
 const CORS_ALLOWED_ORIGINS=String(process.env.CORS_ALLOWED_ORIGINS||'').split(',').map(s=>s.trim()).filter(Boolean);
@@ -156,7 +156,7 @@ const COIN_TOPUP_PACKS=[200,500,1000,2000,4000];
 // بقيمته الدقيقة 20 كوينز = جنيه، عشان الزيادة ما تتاخدش مرتين.
 const PRICE_MARKUP_NUM=44,PRICE_MARKUP_DEN=39;
 function sellingPrice(baseAmount){
-  return Math.round(Number(baseAmount)*PRICE_MARKUP_NUM/PRICE_MARKUP_DEN*100)/100;
+  return Math.round(Number(baseAmount)*PRICE_MARKUP_NUM/PRICE_MARKUP_DEN*20)/20; // أقرب 5 قروش: الكوينز مضبوطة
 }
 const DANGEROUS_KEYS=new Set(['__proto__','constructor','prototype']);
 let db;
@@ -235,6 +235,7 @@ function publicOrder(o){
   if(!isPlainObject(o))return o;
   const copy=Object.assign({},o);
   delete copy.deviceId;
+  delete copy.ipHash;
   delete copy.registered;
   delete copy.accountPhone;
   delete copy.payerPhone;
@@ -365,7 +366,7 @@ function catalogPublishError(c){
     if(car.bundles.length<CATALOG_MIN_PER_CARRIER)
       return 'باقات '+k+' قليلة جدًا ('+car.bundles.length+') — غالبًا اللصق اتقطع';
     total+=car.bundles.length;
-    const seenNames=new Set();
+    const seenNames=new Set();const seenIds=new Set();
     for(const bun of car.bundles){
       if(!isPlainObject(bun))return 'باقة غير صالحة في '+k;
       if(typeof bun.name!=='string'||!bun.name.trim()||bun.name.length>200)
@@ -373,6 +374,7 @@ function catalogPublishError(c){
       const nameKey=bun.name.trim();
       if(seenNames.has(nameKey))return 'اسم باقة مكرر في '+k+': '+nameKey;
       seenNames.add(nameKey);
+      if(bun.id!==undefined){const idKey=String(bun.id);if(seenIds.has(idKey))return 'id باقة مكرر في '+k+': '+idKey;seenIds.add(idKey);}
       if(typeof bun.price!=='number'||!Number.isFinite(bun.price)||bun.price<=0||bun.price>100000)
         return 'سعر باقة «'+nameKey+'» في '+k+' لازم يكون رقمًا موجبًا';
       for(const field of ['validity','details','section','activationCode','activationSteps']){
@@ -1274,7 +1276,7 @@ function refreshPaidOrderFlag(acc){
   if(!acc)return;
   // طلب شحن كوينز لا يُحسب مدفوعًا إلا لو أكّده المالك وأُضيفت كوينزه فعلًا ولم يُلغَ بعدها.
   const has=db.orders.some(o=>o.phone===acc.phone&&o.payWith==='cash'&&Number(o.price)>0&&(o.status==='confirmed'||o.status==='done')&&
-    o.gift!==true&&o.type!=='utility'&&(!normalizePhone(o.payerPhone)||normalizePhone(o.payerPhone)===normalizePhone(o.phone))&&
+    o.gift!==true&&(!normalizePhone(o.payerPhone)||normalizePhone(o.payerPhone)===normalizePhone(o.phone))&&
     (o.type!=='coin-topup'||(o.coinTopupCredited===true&&o.coinTopupReversed!==true)));
   acc.referralPaidOrderConfirmed=has;
 }
@@ -1567,7 +1569,8 @@ const server=http.createServer(async(req,res)=>{
     if(p==='/api/health'&&req.method==='GET'){
       if(rateLimited(req,'health',600,60*1000))return send(req,res,429,{error:'too many requests'});
       // صحة عامة فقط: لا معرّفات شركات إعلانات/مهام ولا حالة ربط داخلية لأي زائر.
-      return send(req,res,200,{ok:true,app:'JO Data',online:onlineCount(),storage:storageStatus,catalogVersion:db.catalog.version||0,dailyGiftStreakRewards:DAILY_GIFT_STREAK_REWARDS,wheelMaxSpinsPerDay:WHEEL_MAX_SPINS_PER_DAY,wheelActivityPerSpin:WHEEL_ACTIVITY_PER_SPIN,wheelPrizeCoins:WHEEL_PRIZE_COINS});
+      const catalogBundles=CARRIER_KEYS.reduce((n,k)=>n+((db.catalog.carriers[k]||{}).bundles||[]).length,0);
+      return send(req,res,200,{ok:storageStatus==='ok'&&catalogBundles>0,app:'JO Data',online:onlineCount(),storage:storageStatus,catalogVersion:db.catalog.version||0,dailyGiftStreakRewards:DAILY_GIFT_STREAK_REWARDS,wheelMaxSpinsPerDay:WHEEL_MAX_SPINS_PER_DAY,wheelActivityPerSpin:WHEEL_ACTIVITY_PER_SPIN,wheelPrizeCoins:WHEEL_PRIZE_COINS});
     }
     // إصدار التطبيق: التطبيق يقارن رقمه بالنسخة المستضافة المعلنة تلقائيًا،
     // ويعرض تنبيهًا اختياريًا بس لو في نسخة أحدث ورابط تنزيل https حقيقي.
@@ -1601,8 +1604,9 @@ const server=http.createServer(async(req,res)=>{
     if(p==='/api/catalog'&&req.method==='GET'){
       if(rateLimited(req,'catalog',600,60*1000))return send(req,res,429,{error:'too many requests'});
       const since=Number(u.searchParams.get('since'))||0;
-      if(since>0&&since>=(db.catalog.version||0))return send(req,res,200,{version:db.catalog.version,unchanged:true});
-      return send(req,res,200,db.catalog);
+      if(since>0&&since===(db.catalog.version||0))return send(req,res,200,{version:db.catalog.version,unchanged:true});
+      const publicCatalog=Object.assign({},db.catalog);delete publicCatalog.note;
+      return send(req,res,200,publicCatalog);
     }
     if(p==='/api/catalog'&&req.method==='PUT'){
       if(!(await requireOwner(req,res)))return;
@@ -2377,7 +2381,9 @@ const server=http.createServer(async(req,res)=>{
         if(previousOrder)return send(req,res,200,{order:publicOrder(previousOrder),duplicate:true});
       }
       const pendingForPhone=db.orders.filter(o=>o.phone===phone&&o.status==='pending').length;
-      if(pendingForPhone>=10)
+      const ipHash=crypto.createHash('sha256').update(clientIp(req)).digest('hex');
+      const pendingForIp=db.orders.filter(o=>o.ipHash===ipHash&&o.status==='pending').length;
+      if(pendingForPhone>=10||pendingForIp>=30)
         return send(req,res,429,{error:'عندك طلبات معلقة كتير، استنى تأكيدها الأول',code:'too_many_pending_orders'});
       const cleanText=(v,max)=>typeof v==='string'?v.trim().slice(0,max):'';
       const account=findAccount(phone);
@@ -2388,7 +2394,7 @@ const server=http.createServer(async(req,res)=>{
         gift:false,giftName:'',giftMessage:'',referralCode:'',
         customerName:cleanText(b.customerName,80),paymentMethod,note:cleanText(b.note,300),payerPhone:'',
         registered:!!account,accountPhone:account?account.phone:'',
-        deviceId:validDeviceId(b.deviceId)||'',
+        deviceId:validDeviceId(b.deviceId)||'',ipHash,
         status:'pending',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
       db.orders.unshift(o);
       idempotencyRecord(idemScope,idemKey,'order',o.id,phone,fingerprint);
@@ -2491,9 +2497,12 @@ const server=http.createServer(async(req,res)=>{
       if(payWith==='coins'){
         if(coinsHeld<=0||account.coins<coinsHeld)return send(req,res,400,{error:'insufficient coins'});
       }else{
-        // حد طلبات معلقة لكل رقم ضد إغراق قائمة المالك (الشحن السريع بدون حساب يفضل شغال)
+        if(!['vodafone_cash','etisalat_cash','orange_cash','we_pay','instapay','bank_wallet','any_other'].includes(String(b.paymentMethod||'')))
+          return send(req,res,400,{error:'اختار وسيلة الدفع',code:'payment_method_required'});
+        const ipHash=crypto.createHash('sha256').update(clientIp(req)).digest('hex');
         const pendingForPhone=db.orders.filter(o=>o.phone===phone&&o.status==='pending').length;
-        if(pendingForPhone>=10)
+        const pendingForIp=db.orders.filter(o=>o.ipHash===ipHash&&o.status==='pending').length;
+        if(pendingForPhone>=10||pendingForIp>=30)
           return send(req,res,429,{error:'عندك طلبات معلقة كتير، استنى تأكيدها الأول',code:'too_many_pending_orders'});
       }
       if(payWith==='coins'){
@@ -2520,7 +2529,7 @@ const server=http.createServer(async(req,res)=>{
         customerName:cleanText(b.customerName,80),paymentMethod:cleanText(b.paymentMethod,60),
         note:cleanText(b.note,300),payerPhone:payWith==='coins'?payerPhone:'',
         registered:!!account,accountPhone:account?account.phone:'',
-        deviceId:validDeviceId(b.deviceId)||'',
+        deviceId:validDeviceId(b.deviceId)||'',ipHash:crypto.createHash('sha256').update(clientIp(req)).digest('hex'),
         status:'pending',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
       db.orders.unshift(o);
       idempotencyRecord(idemScope,idemKey,'order',o.id,phone,orderFingerprint);
@@ -2529,7 +2538,7 @@ const server=http.createServer(async(req,res)=>{
     }
     if(p==='/api/orders'&&req.method==='GET'){
       if(!(await requireOwner(req,res)))return;
-      return send(req,res,200,{orders:db.orders});
+      return send(req,res,200,{orders:db.orders.map(o=>{const c=Object.assign({},o);delete c.deviceId;delete c.ipHash;return c;})});
     }
     const om=p.match(/^\/api\/orders\/([\w-]+)\/status$/);
     if(om&&req.method==='POST'){

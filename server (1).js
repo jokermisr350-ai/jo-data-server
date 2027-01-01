@@ -1186,6 +1186,25 @@ function telegramApiCall(method,bodyObject){
 function telegramSendMessage(chatId,text,extra){
   return telegramApiCall('sendMessage',Object.assign({chat_id:chatId,text},extra||{}));
 }
+// زرار قائمة الأوامر في شات البوت: العميل يدوس الزرار ويختار الأمر
+// بدل ما يكتبه. بيتنادى مرة واحدة بس عند إقلاع السيرفر، ولو تيليجرام
+// مش مهيأ أو النداء فشل، السيرفر بيكمل عادي وإثبات الرقم والرد على
+// الأسئلة ما بيتأثروش. المفتاح من متغيرات البيئة بس ولا يُطبع أبدًا.
+let telegramMenuSetupStarted=false;
+function setupTelegramMenuButton(){
+  if(telegramMenuSetupStarted)return;
+  telegramMenuSetupStarted=true;
+  if(!telegramConfigured())return;
+  try{
+    telegramApiCall('setMyCommands',{commands:[
+      {command:'start',description:'ابدأ وافتح القائمة'},
+      {command:'help',description:'المساعدة والأسئلة'},
+      {command:'support',description:'الدعم'},
+      {command:'download',description:'تحميل أو تحديث التطبيق'},
+    ]}).catch(()=>false);
+    telegramApiCall('setChatMenuButton',{menu_button:{type:'commands'}}).catch(()=>false);
+  }catch(e){/* فشل إعداد الزرار ما يوقعش السيرفر أبدًا */}
+}
 // ---------- رد بوت تيليجرام على أسئلة الناس ----------
 // إجابات ثابتة وآمنة بس: مفيش قراءة لبيانات عميل أو طلب، ومفيش أسعار
 // مخترعة، ومفيش وعد بشحن فوري/تلقائي أو مهام وإعلانات شغالة. البوت
@@ -1194,15 +1213,45 @@ const TELEGRAM_DOWNLOAD_URL='https://jo-data-server-production.up.railway.app/do
 const TELEGRAM_SUPPORT_URL='https://wa.me/20'+FREE_WHATSAPP_SUPPORT_NUMBER.slice(1);
 const TELEGRAM_FAQ_TEXTS={
   menu:'أهلًا بيك في JO Data 👑\nأنا أقدر أساعدك في إثبات رقمك والرد على أسئلتك.\nاختار من الأزرار اللي تحت، أو اكتب سؤالك على طول.',
-  download:'📲 تحميل وتحديث JO Data\nحمّل التطبيق من الرابط الرسمي ده:\n'+TELEGRAM_DOWNLOAD_URL+'\nلو التطبيق عندك أصلًا، نزّل النسخة الجديدة من نفس الرابط وثبّتها فوق القديمة، وبياناتك هتفضل زي ما هي.',
-  bundles:'📦 الباقات والأسعار\nعندنا باقات فودافون واتصالات وأورانج وWE.\nافتح التطبيق واختار شركتك، أو دوّر باسم الباقة، وهتلاقي السعر النهائي مكتوب بوضوح قبل ما تطلب. الأسعار بتتحدث في التطبيق، فاعتمد على السعر اللي شايفه هناك وقت الطلب.',
-  order:'🛒 طريقة الطلب والدفع\n1) افتح التطبيق واختار الباقة أو الخدمة.\n2) اكتب الرقم اللي هيتشحن صح واختار طريقة الدفع.\n3) حوّل المبلغ زي ما التطبيق موضّح، واحتفظ بكود تتبع الطلب.\nطلبك بيتراجع وبيتنفذ بعد تأكيد وصول التحويل. متبعتش الرقم السري لمحفظتك لأي حد أبدًا.',
-  verify:'✅ إثبات الرقم\nافتح التطبيق وروح قسم «اكسب» ودوس «أكّد رقمي من تيليجرام»، وبعدين شارك رقمك من الزر الرسمي هنا. لازم تيليجرام يكون على نفس رقم حسابك الأساسي.\nوممكن كمان تأكد من واتساب: التطبيق بيجهّزلك رسالة تبعتها من رقمك، وبتتأكد بعد مراجعتها. كل جهاز ليه رقم أساسي واحد عشان حسابك وكوينزك يبقوا في أمان.',
-  coins:'🪙 الكوينز والكسب\n20 كوينز = 1 جنيه، وتقدر تكسب لحد 100 كوينز في اليوم من كل الطرق مع بعض.\nالهدايا والإحالة موجودين في قسم «اكسب»، والمهام والإعلانات هتظهر هناك لما تتفتح. الاستبدال بيبدأ من 100 كوينز للكوينز اللي كسبتها، والكوينز اللي اشتريتها بتتصرف على الباقات جوه التطبيق. وتقدر تهدي باقة لحد بتحبه من كوينزك.',
-  services:'🧾 خدمات وفواتير\nمن قسم «خدمات» في التطبيق تقدر تطلب دفع غاز وكهرباء ومياه وخط أرضي ونت أرضي.\nاكتب بياناتك صح، والمبلغ النهائي هيتأكد معاك قبل التنفيذ، وأي رسوم خدمة هتبقى مكتوبة بوضوح في التطبيق.',
-  tracking:'🔎 تتبع الطلب\nحالة طلبك بتبان في التطبيق، واحتفظ دايمًا بكود تتبع الطلب.\nعشان خصوصيتك، البوت مش بيعرض بيانات أي طلب هنا. لو محتاج مساعدة، كلّم الدعم واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+' وابعت كود التتبع بس، من غير أي رقم سري.',
-  cancel:'🚫 عروض الإلغاء الرسمية\nلو عايز تلغي باقتك أو تشوف عرض من شركتك، استخدم الكود الرسمي لشركتك:\nفودافون: *2000#\nاتصالات: *566#\nأورانج: #0#\nWE: *999#\nالعرض حسب الشركة والخط ومش مضمون لكل الخطوط. ومتديش أي كود أو رقم سري لحد بيكلمك على إنه من الشركة.',
-  support:'💬 دعم JO Data\nكلّمنا واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+'\n'+TELEGRAM_SUPPORT_URL+'\nابعت سؤالك أو كود تتبع الطلب، ومتشاركش الرقم السري لمحفظتك مع أي حد.',
+  download:'📲 تحميل / تحديث\nاختار اللي محتاجه من الأزرار اللي تحت.',
+  bundles:'📦 الباقات والأسعار\nاختار شركتك من الأزرار اللي تحت، وهنقولك تختار باقاتها وأسعارها النهائية من التطبيق ازاي.',
+  bundles_vodafone:'🔴 باقات فودافون\nافتح التطبيق واختار «فودافون»، أو دوّر باسم الباقة اللي عايزها. هتلاقي كل باقة بسعرها النهائي مكتوب بوضوح قبل ما تطلب. الأسعار بتتحدث في التطبيق، فاعتمد على السعر اللي شايفه هناك وقت الطلب.',
+  bundles_etisalat:'🟢 باقات اتصالات\nافتح التطبيق واختار «اتصالات»، أو دوّر باسم الباقة اللي عايزها. هتلاقي كل باقة بسعرها النهائي مكتوب بوضوح قبل ما تطلب. الأسعار بتتحدث في التطبيق، فاعتمد على السعر اللي شايفه هناك وقت الطلب.',
+  bundles_orange:'🟠 باقات أورانج\nافتح التطبيق واختار «أورانج»، أو دوّر باسم الباقة اللي عايزها. هتلاقي كل باقة بسعرها النهائي مكتوب بوضوح قبل ما تطلب. الأسعار بتتحدث في التطبيق، فاعتمد على السعر اللي شايفه هناك وقت الطلب.',
+  bundles_we:'🟣 باقات WE\nافتح التطبيق واختار «WE»، أو دوّر باسم الباقة اللي عايزها. هتلاقي كل باقة بسعرها النهائي مكتوب بوضوح قبل ما تطلب. الأسعار بتتحدث في التطبيق، فاعتمد على السعر اللي شايفه هناك وقت الطلب.',
+  order:'🛒 الطلب والدفع\nاختار اللي محتاجه من الأزرار اللي تحت.',
+  verify:'✅ إثبات الرقم\nاختار طريقة الإثبات من الأزرار اللي تحت.',
+  coins:'🪙 الكوينز والكسب\nاختار اللي محتاجه من الأزرار اللي تحت.',
+  services:'🧾 خدمات وفواتير\nاختار الخدمة من الأزرار اللي تحت.',
+  tracking:'🔎 تتبع الطلب\nاختار اللي محتاجه من الأزرار اللي تحت.',
+  cancel:'🚫 عروض الإلغاء الرسمية\nاختار شركتك من الأزرار اللي تحت.',
+  support:'💬 دعم JO Data\nاختار طريقة التواصل من الأزرار اللي تحت.',
+  download_app:'📲 تحميل التطبيق\nحمّل JO Data من الرابط الرسمي ده:\n'+TELEGRAM_DOWNLOAD_URL+'\nنزّل الملف وثبّته، ولو موبايلك سألك عن السماح بالتثبيت وافق من الإعدادات.',
+  download_update:'🔄 تحديث النسخة\nنزّل النسخة الجديدة من نفس الرابط الرسمي:\n'+TELEGRAM_DOWNLOAD_URL+'\nوثبّتها فوق النسخة اللي عندك على طول، وبياناتك وحسابك هيفضلوا زي ما هما. متسمحش التطبيق القديم قبل التحديث.',
+  download_install:'🛠️ مشكلة في التثبيت\nاتأكد إن عندك مساحة فاضية على الموبايل، ونزّل الملف من الرابط الرسمي تاني. لو الموبايل منع التثبيت، اسمح بالتثبيت من المتصفح اللي نزّلت منه من إعدادات الموبايل. ولو لسه في مشكلة، كلّم الدعم واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+' وابعت صورة رسالة الخطأ.',
+  order_how:'🛒 طريقة الطلب\n1) افتح التطبيق واختار الشركة والباقة أو الخدمة.\n2) اكتب الرقم اللي هيتشحن صح.\n3) اختار طريقة الدفع وحوّل المبلغ زي ما التطبيق موضّح.\n4) احتفظ بكود تتبع الطلب. طلبك بيتراجع وبيتنفذ بعد تأكيد وصول التحويل.',
+  order_pay:'💳 طرق الدفع\nادفع بالطريقة اللي التطبيق موضّحها وقت الطلب، وحوّل المبلغ بالظبط زي ما هو مكتوب. احتفظ بإثبات التحويل وكود تتبع الطلب. متبعتش الرقم السري لمحفظتك لأي حد أبدًا، إحنا مش بنطلبه.',
+  order_gift:'🎁 إهداء باقة\nمن التطبيق اختار الباقة، ودوس إهداء، واكتب رقم اللي هتهديه واسمه ورسالتك. الباقة هتتشحن على رقمه هو بعد تأكيد الدفع، وتقدر تتابع الطلب من حسابك.',
+  verify_telegram:'✅ إثبات الرقم من تيليجرام\nافتح التطبيق وروح قسم «اكسب» ودوس «أكّد رقمي من تيليجرام»، وبعدين شارك رقمك من الزر الرسمي هنا في البوت. لازم تيليجرام يكون على نفس رقم حسابك الأساسي، والإثبات بيتم تلقائيًا.',
+  verify_whatsapp:'✅ إثبات الرقم من واتساب\nافتح التطبيق وروح قسم «اكسب» وجهّز رسالة إثبات الرقم، وابعتها من واتسابك برقم حسابك نفسه. الرقم بيتأكد بعد مراجعة الرسالة، فاستنى شوية وارجع حدّث حالتك في التطبيق.',
+  verify_problem:'⚠️ الرقم مختلف / مشكلة إثبات\nلازم رقم تيليجرام أو واتساب يكون هو رقم حسابك الأساسي نفسه، وكل جهاز ليه رقم أساسي واحد. لو شاركت رقم مختلف أو الرابط انتهى، ارجع للتطبيق ودوس زر الإثبات تاني عشان يوصلك رابط جديد. ولو لسه المشكلة موجودة، كلّم الدعم واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+'.',
+  coins_earn:'🪙 اكسب كوينز\n20 كوينز = 1 جنيه، وتقدر تكسب لحد 100 كوينز في اليوم من كل الطرق مع بعض. الهدايا موجودة في قسم «اكسب»، والمهام والإعلانات هتظهر هناك لما تتفتح.',
+  coins_redeem:'💰 استبدل الكوينز\nالاستبدال بيبدأ من 100 كوينز من الكوينز اللي كسبتها، من قسم «اكسب» في التطبيق. الكوينز اللي اشتريتها بتتصرف على الباقات جوه التطبيق بس. ولازم رقمك يكون مؤكد قبل الاستبدال.',
+  coins_gift:'🎁 اهدي بالكوينز\nاختار الباقة من التطبيق وادفع بالكوينز، أو اهدي باقة لحد بتحبه من كوينزك بكتابة رقمه واسمه. لو الطلب اترفض، الكوينز بترجع لحسابك زي ما هي.',
+  coins_referral:'👥 دعوة صديق\nهتلاقي رابط الدعوة بتاعك في قسم «اكسب». ابعته لصحابك، وكوينز الدعوة بتظهر معلقة وبتتفتح بعد ما صاحبك يأكد رقمه ويكمل نشاط مؤكد أو أول طلب مدفوع، في حدود حد الكسب اليومي.',
+  services_gas:'🔥 الغاز\nمن قسم «خدمات» في التطبيق اختار الغاز وشركتك، واكتب بياناتك صح. المبلغ النهائي هيتأكد معاك قبل التنفيذ، وأي رسوم خدمة هتبقى مكتوبة بوضوح في التطبيق.',
+  services_electricity:'💡 الكهرباء\nمن قسم «خدمات» في التطبيق اختار الكهرباء وشركتك، واكتب بياناتك صح. المبلغ النهائي هيتأكد معاك قبل التنفيذ، وأي رسوم خدمة هتبقى مكتوبة بوضوح في التطبيق.',
+  services_water:'💧 المياه\nمن قسم «خدمات» في التطبيق اختار المياه وشركتك، واكتب بياناتك صح. المبلغ النهائي هيتأكد معاك قبل التنفيذ، وأي رسوم خدمة هتبقى مكتوبة بوضوح في التطبيق.',
+  services_landline:'☎️ خط أرضي ونت أرضي\nمن قسم «خدمات» في التطبيق اختار الخط الأرضي والنت الأرضي وشركتك، واكتب الرقم صح. المبلغ النهائي هيتأكد معاك قبل التنفيذ، وأي رسوم خدمة هتبقى مكتوبة بوضوح في التطبيق.',
+  tracking_status:'🔎 حالة الطلب\nحالة طلبك بتبان في التطبيق في طلباتك. عشان خصوصيتك، البوت مش بيعرض بيانات أي طلب هنا. لو محتاج مساعدة، كلّم الدعم واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+' وابعت كود تتبع الطلب بس.',
+  tracking_code:'🧾 كود التتبع\nكود تتبع الطلب بيظهرلك في التطبيق بعد ما تعمل الطلب، احتفظ بيه دايمًا. لو ضاع منك، هتلاقي طلبك في التطبيق، أو كلّم الدعم واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+' من رقمك.',
+  tracking_late:'⏳ الطلب اتأخر\nالطلب بيتنفذ بعد مراجعة وتأكيد وصول التحويل، فاتأكد إنك حوّلت المبلغ بالظبط زي ما التطبيق موضّح. لو عدى وقت طويل، كلّم الدعم واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+' وابعت كود تتبع الطلب بس، من غير أي رقم سري.',
+  cancel_vodafone:'🚫 إلغاء فودافون\nالكود الرسمي لإدارة باقتك وعروض الإلغاء في فودافون: *2000#\nالعرض حسب خطك وباقتك ومش مضمون لكل الخطوط. ومتديش أي كود أو رقم سري لحد بيكلمك على إنه من الشركة.',
+  cancel_etisalat:'🚫 إلغاء اتصالات\nالكود الرسمي لإدارة باقتك وعروض الإلغاء في اتصالات: *566#\nالعرض حسب خطك وباقتك ومش مضمون لكل الخطوط. ومتديش أي كود أو رقم سري لحد بيكلمك على إنه من الشركة.',
+  cancel_orange:'🚫 إلغاء أورانج\nالكود الرسمي لإدارة باقتك وعروض الإلغاء في أورانج: #0#\nالعرض حسب خطك وباقتك ومش مضمون لكل الخطوط. ومتديش أي كود أو رقم سري لحد بيكلمك على إنه من الشركة.',
+  cancel_we:'🚫 إلغاء WE\nالكود الرسمي لإدارة باقتك وعروض الإلغاء في WE: *999#\nالعرض حسب خطك وباقتك ومش مضمون لكل الخطوط. ومتديش أي كود أو رقم سري لحد بيكلمك على إنه من الشركة.',
+  support_whatsapp:'💬 الدعم واتساب\nكلّمنا واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+'\n'+TELEGRAM_SUPPORT_URL+'\nابعت سؤالك أو كود تتبع الطلب، ومتشاركش الرقم السري لمحفظتك مع أي حد.',
+  support_telegram:'💬 دعم تيليجرام\nإنت بتكلمنا هنا على البوت 👑 اختار من القائمة الرئيسية اللي تحت، أو اكتب سؤالك بكلمات بسيطة وهنرد عليك. ولو محتاج حد يساعدك بنفسه، الدعم واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+'.',
   unknown:'معلش، مفهمتش سؤالك بالظبط 🙏\nاختار من الأزرار اللي تحت، أو اكتب سؤالك بكلمات بسيطة. ولو محتاج حد يساعدك، الدعم واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+'.',
   nontext:'وصلتني رسالتك 👑\nأنا أقدر أرد على الأسئلة المكتوبة. اكتب سؤالك، أو اختار من الأزرار اللي تحت.',
   busy:'رسايلك كتير ورا بعض 🙏 استنى دقيقة وجرّب تاني، أو كلّم الدعم واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+'.'
@@ -1216,6 +1265,40 @@ function telegramFaqKeyboard(){
     [{text:'💬 الدعم واتساب',url:TELEGRAM_SUPPORT_URL},{text:'🏠 القائمة الرئيسية',callback_data:'faq:menu'}],
   ]}};
 }
+// كل زرار رئيسي بيفتح اختيارات فرعية واضحة قبل الرد النصي، وكل رد
+// فرعي معاه رجوع لقسمه والقائمة الرئيسية. مفيش أسعار مخترعة أو وعود.
+const TELEGRAM_FAQ_SUBMENUS={
+  download:[['📲 تحميل التطبيق','download_app'],['🔄 تحديث النسخة','download_update'],['🛠️ مشكلة في التثبيت','download_install']],
+  bundles:[['🔴 فودافون','bundles_vodafone'],['🟢 اتصالات','bundles_etisalat'],['🟠 أورانج','bundles_orange'],['🟣 WE','bundles_we']],
+  order:[['🛒 طريقة الطلب','order_how'],['💳 طرق الدفع','order_pay'],['🎁 إهداء باقة','order_gift']],
+  verify:[['✈️ من تيليجرام','verify_telegram'],['💬 من واتساب','verify_whatsapp'],['⚠️ الرقم مختلف / مشكلة إثبات','verify_problem']],
+  coins:[['🪙 اكسب كوينز','coins_earn'],['💰 استبدل الكوينز','coins_redeem'],['🎁 اهدي بالكوينز','coins_gift'],['👥 دعوة صديق','coins_referral']],
+  services:[['🔥 غاز','services_gas'],['💡 كهرباء','services_electricity'],['💧 مياه','services_water'],['☎️ خط أرضي ونت أرضي','services_landline']],
+  tracking:[['🔎 حالة الطلب','tracking_status'],['🧾 كود التتبع','tracking_code'],['⏳ الطلب اتأخر','tracking_late']],
+  cancel:[['🔴 فودافون','cancel_vodafone'],['🟢 اتصالات','cancel_etisalat'],['🟠 أورانج','cancel_orange'],['🟣 WE','cancel_we']],
+  support:[['💬 واتساب','support_whatsapp'],['✈️ تيليجرام / القائمة','support_telegram']],
+};
+const TELEGRAM_FAQ_PARENT={};
+for(const [parent,items] of Object.entries(TELEGRAM_FAQ_SUBMENUS))
+  for(const [,sub] of items)TELEGRAM_FAQ_PARENT[sub]=parent;
+function telegramSubmenuKeyboard(topic){
+  const items=TELEGRAM_FAQ_SUBMENUS[topic]||[];
+  const rows=[];
+  for(let i=0;i<items.length;i+=2)
+    rows.push(items.slice(i,i+2).map(([text,sub])=>({text,callback_data:'faq:'+sub})));
+  rows.push([{text:'🏠 القائمة الرئيسية',callback_data:'faq:menu'}]);
+  return {reply_markup:{inline_keyboard:rows}};
+}
+function telegramBackKeyboard(parent){
+  return {reply_markup:{inline_keyboard:[
+    [{text:'⬅️ رجوع',callback_data:'faq:'+parent},{text:'🏠 القائمة الرئيسية',callback_data:'faq:menu'}],
+  ]}};
+}
+function telegramFaqKeyboardFor(topic){
+  if(TELEGRAM_FAQ_SUBMENUS[topic])return telegramSubmenuKeyboard(topic);
+  if(TELEGRAM_FAQ_PARENT[topic])return telegramBackKeyboard(TELEGRAM_FAQ_PARENT[topic]);
+  return telegramFaqKeyboard();
+}
 function normalizeFaqText(value){
   return String(value||'').slice(0,1000).toLowerCase()
     .replace(/[٠-٩]/g,d=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
@@ -1228,16 +1311,61 @@ function normalizeFaqText(value){
 function telegramFaqTopic(rawText){
   const t=' '+normalizeFaqText(rawText)+' ';
   const has=(...words)=>words.some(w=>t.includes(w));
-  if(has('تتبع','طلبى فين','طلبي فين','حاله الطلب','حالة الطلب','الطلب وصل','وصل الطلب','tracking','order status','فين الطلب'))return 'tracking';
-  if(has('الغاء','إلغاء','كنسله','كنسلة','الغي','cancel','عرض الالغاء','عروض الالغاء'))return 'cancel';
-  if(has('اثبات','اثبت','ثبت رقمي','اوثق','إثبات','تاكيد الرقم','تأكيد الرقم','اكد رقمي','أكد رقمي','توثيق','verify','verification','شارك رقم'))return 'verify';
-  if(has('تحميل','تنزيل','داونلود','download','تحديث','احدث','حدث التطبيق','ابديت','update','رابط التطبيق','لينك التطبيق','انزل التطبيق','أنزل التطبيق'))return 'download';
-  if(has('خدمات','فواتير','فاتوره','فاتورة','غاز','كهربا','كهرباء','مياه','ميه','ارضي','خط ارضي','نت ارضي','landline','bill'))return 'services';
-  if(has('كوينز','coins','اكسب','مهام','اعلانات','إعلانات','استبدال','استبدل','اهداء','إهداء','هديه','هدية','احاله','إحالة','دعوه','دعوة','ريفيرال','referral','عجله','عجلة'))return 'coins';
-  if(has('دعم','مساعده','مساعدة','تواصل','واتساب','whatsapp','support','اكلمكم','كلمكم','رقمكم'))return 'support';
-  if(has('باقات','باقه','باقة','اسعار','أسعار','سعر','فودافون','vodafone','اتصالات','etisalat','اورانج','orange','bundle','bundles','price','prices')||/ وي | we /.test(t))return 'bundles';
-  if(has('طلب','اطلب','اشتري','شراء','ادفع','دفع','محفظه','محفظة','كاش','تحويل','order','payment','pay'))return 'order';
-  if(has('تيليجرام','تليجرام','telegram'))return 'verify';
+  const carrier=()=>{
+    if(has('المصريه للاتصالات')||/ (وي|we) /.test(t))return 'we';
+    if(has('فودافون','vodafone'))return 'vodafone';
+    if(has('اورانج','orange'))return 'orange';
+    if(has('اتصالات','etisalat'))return 'etisalat';
+    return '';
+  };
+  // تتبع الطلب وفروعه
+  if(has('اتاخر','تاخير','لسه موصلش','موصلش','متاخر'))return 'tracking_late';
+  if(has('كود التتبع','كود تتبع','رقم التتبع'))return 'tracking_code';
+  if(has('تتبع','طلبى فين','طلبي فين','حاله الطلب','حالة الطلب','الطلب وصل','وصل الطلب','tracking','order status','فين الطلب','حاله طلبي'))return 'tracking_status';
+  // عروض الإلغاء: شركة معينة تروح لفرعها
+  if(has('الغاء','إلغاء','كنسله','كنسلة','الغي','cancel','عرض الالغاء','عروض الالغاء')){
+    const c=carrier();return c?'cancel_'+c:'cancel';
+  }
+  // إثبات الرقم وفروعه
+  if(has('اثبات','اثبت','ثبت رقمي','اوثق','إثبات','تاكيد الرقم','تأكيد الرقم','اكد رقمي','أكد رقمي','توثيق','verify','verification','شارك رقم')){
+    if(has('مختلف','مشكله','مشكلة','مش نافع','منفعش','انتهي','انتهى','غلط'))return 'verify_problem';
+    if(has('واتساب','whatsapp'))return 'verify_whatsapp';
+    if(has('تيليجرام','تليجرام','telegram'))return 'verify_telegram';
+    return 'verify';
+  }
+  // تحميل / تحديث وفروعه
+  if(has('تثبيت','بيتثبت','مش بيتثبت','install'))return 'download_install';
+  if(has('تحديث','احدث','حدث التطبيق','ابديت','update'))return 'download_update';
+  if(has('تحميل','تنزيل','داونلود','download','رابط التطبيق','لينك التطبيق','انزل التطبيق','أنزل التطبيق'))return 'download_app';
+  // خدمات وفواتير وفروعها
+  if(has('غاز'))return 'services_gas';
+  if(has('كهربا','كهرباء'))return 'services_electricity';
+  if(has('مياه','ميه'))return 'services_water';
+  if(has('ارضي','خط ارضي','نت ارضي','landline'))return 'services_landline';
+  if(has('خدمات','فواتير','فاتوره','فاتورة','bill'))return 'services';
+  // الكوينز وفروعها (قبل إهداء الباقة العام عشان «اهدي بالكوينز» تروح لفرعها)
+  if(has('استبدال','استبدل','اصرف الكوينز'))return 'coins_redeem';
+  if(has('احاله','إحالة','دعوه','دعوة','ريفيرال','referral','ادعو','دعيت'))return 'coins_referral';
+  if(has('اهدي بالكوينز','اهداء بالكوينز','إهداء بالكوينز','ادفع بالكوينز','الدفع بالكوينز'))return 'coins_gift';
+  if(has('اكسب','مهام','اعلانات','إعلانات','عجله','عجلة','هديه يوميه','الهديه'))return 'coins_earn';
+  if(has('كوينز','coins'))return 'coins';
+  // الطلب والدفع وفروعه
+  if(has('اهداء باقه','إهداء باقة','اهدي باقه','اهدي حد','هديه لحد','gift'))return 'order_gift';
+  if(has('اطلب','طريقه الطلب','طريقة الطلب','ازاي اطلب','اشتري','شراء','order'))return 'order_how';
+  if(has('ادفع','دفع','محفظه','محفظة','كاش','تحويل','payment','pay'))return 'order_pay';
+  if(has('طلب'))return 'order';
+  // الدعم وفروعه
+  if(has('دعم','مساعده','مساعدة','تواصل','support','اكلمكم','كلمكم','رقمكم')){
+    if(has('تيليجرام','تليجرام','telegram'))return 'support_telegram';
+    if(has('واتساب','whatsapp'))return 'support_whatsapp';
+    return 'support';
+  }
+  if(has('واتساب','whatsapp'))return 'support_whatsapp';
+  // الباقات: شركة معينة تروح لفرعها، والعام يفتح اختيار الشركة
+  const c=carrier();
+  if(c)return 'bundles_'+c;
+  if(has('باقات','باقه','باقة','اسعار','أسعار','سعر','bundle','bundles','price','prices'))return 'bundles';
+  if(has('تيليجرام','تليجرام','telegram'))return 'verify_telegram';
   if(has('سلام','اهلا','هاي','مساء الخير','صباح الخير','قايمه')||/(^| )(hi|hello|help|menu)( |$)/.test(t))return 'menu';
   return 'unknown';
 }
@@ -2388,7 +2516,7 @@ const server=http.createServer(async(req,res)=>{
         const cbLimited=telegramFaqRateLimited(cbChatId,cbFromId);
         if(cbLimited){await answerCallback(TELEGRAM_FAQ_TEXTS.busy);return send(req,res,200,{ok:true});}
         const cbMatch=typeof callback.data==='string'?
-          callback.data.match(/^faq:(menu|download|bundles|order|verify|coins|services|tracking|cancel|support)$/):null;
+          callback.data.match(/^faq:(menu|download|bundles|order|verify|coins|services|tracking|cancel|support|download_app|download_update|download_install|bundles_vodafone|bundles_etisalat|bundles_orange|bundles_we|order_how|order_pay|order_gift|verify_telegram|verify_whatsapp|verify_problem|coins_earn|coins_redeem|coins_gift|coins_referral|services_gas|services_electricity|services_water|services_landline|tracking_status|tracking_code|tracking_late|cancel_vodafone|cancel_etisalat|cancel_orange|cancel_we|support_whatsapp|support_telegram)$/):null;
         if(!cbMatch){
           await answerCallback('اختار من القائمة 👑');
           if(cbChatType==='private')
@@ -2396,7 +2524,7 @@ const server=http.createServer(async(req,res)=>{
           return send(req,res,200,{ok:true});
         }
         await answerCallback('');
-        await telegramSendMessage(cbChatId,TELEGRAM_FAQ_TEXTS[cbMatch[1]],faqKeyboard);
+        await telegramSendMessage(cbChatId,TELEGRAM_FAQ_TEXTS[cbMatch[1]],telegramFaqKeyboardFor(cbMatch[1]));
         return send(req,res,200,{ok:true});
       }
       const message=isPlainObject(update.message)?update.message:null;
@@ -2419,7 +2547,7 @@ const server=http.createServer(async(req,res)=>{
       const faqReply=async(topic)=>{
         const limited=telegramFaqRateLimited(chatId,fromId);
         if(limited===1)await reply(TELEGRAM_FAQ_TEXTS.busy,faqKeyboard);
-        else if(!limited)await reply(TELEGRAM_FAQ_TEXTS[topic]||TELEGRAM_FAQ_TEXTS.unknown,faqKeyboard);
+        else if(!limited)await reply(TELEGRAM_FAQ_TEXTS[topic]||TELEGRAM_FAQ_TEXTS.unknown,telegramFaqKeyboardFor(topic));
       };
       if(chatType!=='private'){
         // الجروبات: مفيش إثبات رقم ولا رد على كلام عام. بس أمر موجه
@@ -3578,4 +3706,4 @@ server.on('clientError',(err,socket)=>{
   try{socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');}catch(e){}
 });
 server.headersTimeout=15000;server.requestTimeout=30000;
-server.listen(PORT,()=>console.log('JO Data server on port '+PORT+' (storage: '+storageStatus+')'));
+server.listen(PORT,()=>{console.log('JO Data server on port '+PORT+' (storage: '+storageStatus+')');setupTelegramMenuButton();});

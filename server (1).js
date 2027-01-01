@@ -35,7 +35,7 @@
 //     التوقيع HMAC-SHA256 على جسم JSON الخام في X-JO-Data-Payment-Signature.
 //     من غير التفعيل والسر لا يُعتمد أي طلب نقدي تلقائيًا أبدًا.
 //   إثبات مجاني بديل: العميل نفسه يبعت رسالة واتساب جاهزة فيها كود قصير
-//     إلى رقم الدعم الثابت 01122164070، والمالك يوافق من اللوحة بعد مطابقة
+//     إلى رقم واتساب أعمال JO Data الثابت 01133730687، والمالك يوافق من اللوحة بعد مطابقة
 //     رقم المرسل والكود. لا تكلفة إرسال على محمد ولا أتمتة واتساب غير رسمية.
 //
 // قرارات موثقة:
@@ -104,9 +104,11 @@ const WHATSAPP_OTP_RESEND_MS=60*1000;
 const WHATSAPP_OTP_MAX_SENDS_PER_DAY=3;
 const WHATSAPP_OTP_MAX_ATTEMPTS=5;
 const WHATSAPP_OTP_DAILY_CAP=Math.max(1,Math.min(100000,parseInt(process.env.WHATSAPP_OTP_DAILY_CAP,10)||50));
-// إثبات مجاني برسالة يبدأها العميل من واتسابه. الرقم ثابت بقرار محمد،
-// ولا يأتي من الكتالوج أو إعدادات قابلة للتغيير.
-const FREE_WHATSAPP_SUPPORT_NUMBER='01122164070';
+// رقمان منفصلان بقرار محمد: الدعم العام والتحويل 01122164070،
+// ورسائل إثبات الرقم فقط تروح لواتساب الأعمال 01133730687.
+// ولا يأتي أي منهما من الكتالوج أو إعدادات قابلة للتغيير.
+const SUPPORT_WHATSAPP_NUMBER='01122164070';
+const FREE_WHATSAPP_VERIFICATION_NUMBER='01133730687';
 const FREE_VERIFICATION_TTL_MS=30*60*1000;
 const FREE_VERIFICATION_RESEND_MS=60*1000;
 const FREE_VERIFICATION_MAX_REQUESTS_PER_DAY=5;
@@ -156,8 +158,8 @@ const CATALOG_SEED_FILE=process.env.CATALOG_SEED_FILE||path.join(__dirname,'cata
 // آلية الإصدار الثابتة: مع كل نسخة جديدة استبدل jo-data.apk وحدّث الرقمين دول
 // في نفس الـCommit/الرفع؛ بعد نشر Railway تُعلن تلقائيًا من /api/app-version
 // برابط الدومين، وتعرضها لوحة المالك للقراءة فقط من غير حفظ يدوي.
-const HOSTED_APK_VERSION_CODE=77;
-const HOSTED_APK_VERSION_NAME='8.6';
+const HOSTED_APK_VERSION_CODE=78;
+const HOSTED_APK_VERSION_NAME='8.7';
 // تأكيد دفع رسمي مستقبلي: مقفول افتراضيًا، ولا يعمل إلا بتفعيل صريح وسر طويل
 // من متغيرات البيئة. ادعاء العميل أو سكرين شوت لا يمر من هنا أبدًا.
 const PAYMENT_CONFIRMATION_SECRET=String(process.env.PAYMENT_CONFIRMATION_SECRET||'');
@@ -382,7 +384,7 @@ function catalogBasicError(c){
   return null;
 }
 // رقم موبايل مصري غريب في أي نص بالكتالوج (إعدادات/إعلان/عرض/باقة) ممنوع:
-// رقم JO Data الرسمي الوحيد 01122164070، فلا لصق يحوّل العميل لرقم آخر.
+// رقم دعم وتحويل JO Data الرسمي 01122164070، فلا لصق كتالوج يحوّل العميل لرقم آخر.
 function strangePhoneInCatalog(value,depth){
   if((depth||0)>12)return false;
   if(typeof value==='string'){
@@ -402,7 +404,7 @@ function catalogPublishError(c){
   if(basic)return basic;
   if(hasDangerousKey(c))return 'الكتالوج فيه مفاتيح غير مسموحة';
   if(strangePhoneInCatalog(c))
-    return 'الكتالوج فيه رقم موبايل غير رقم JO Data الرسمي 01122164070';
+    return 'الكتالوج فيه رقم موبايل غير رقم دعم وتحويل JO Data الرسمي 01122164070';
   // قوائم سماح صارمة: أي حقل غريب بأي اسم بديل (final_price/promoCode/coupon...)
   // يُرفض، فلا سعر مخفي ولا كود مخفي يتسرب في الكتالوج العام بأي صياغة.
   const TOP_KEYS=['announcement','discountPercent','note','updatedAt','version','carriers','settings'];
@@ -450,7 +452,7 @@ function catalogPublishError(c){
     }
     for(const f of ['whatsappNumber','walletNumber']){
       if(st[f]!==undefined&&String(st[f]).replace(/[\s\-()]/g,'').replace(/^\+20/,'0').replace(/^0020/,'0')!=='01122164070')
-        return 'settings.'+f+' لازم يكون رقم JO Data الرسمي 01122164070';
+        return 'settings.'+f+' لازم يكون رقم دعم وتحويل JO Data الرسمي 01122164070';
     }
     if(st.welcomeBonusCoins!==undefined&&Number(st.welcomeBonusCoins)!==WELCOME_GIFT_COINS)
       return 'settings.welcomeBonusCoins لازم يكون '+WELCOME_GIFT_COINS+' زي السيرفر';
@@ -1255,8 +1257,8 @@ function freeVerificationMessage(phone,code){
 }
 function freeVerificationPayload(phone,record){
   const message=freeVerificationMessage(phone,record.code);
-  return {pending:true,code:record.code,supportNumber:FREE_WHATSAPP_SUPPORT_NUMBER,
-    message,whatsappUrl:'https://wa.me/20'+FREE_WHATSAPP_SUPPORT_NUMBER.slice(1)+'?text='+encodeURIComponent(message),
+  return {pending:true,code:record.code,verificationNumber:FREE_WHATSAPP_VERIFICATION_NUMBER,
+    message,whatsappUrl:'https://wa.me/20'+FREE_WHATSAPP_VERIFICATION_NUMBER.slice(1)+'?text='+encodeURIComponent(message),
     createdAt:new Date(record.createdAt).toISOString(),expiresAt:new Date(record.expiresAt).toISOString(),
     expiresInSeconds:Math.max(0,Math.floor((record.expiresAt-Date.now())/1000))};
 }
@@ -1433,8 +1435,8 @@ function linkTelegramAccount(account,deviceId,userId,chatId){
   return true;
 }
 function deleteTelegramLinkForPhone(phone){delete db.telegramLinks[normalizePhone(phone)];}
-const TELEGRAM_ORDER_STATUS_AR={pending:'قيد مراجعة الدفع ⏳',confirmed:'تمت الموافقة وجاري التنفيذ ✅',
-  approved:'تمت الموافقة وجاري التنفيذ ✅',done:'تم التنفيذ 🎉',rejected:'تم رفض الطلب ❌',cancelled:'تم إلغاء الطلب ❌'};
+const TELEGRAM_ORDER_STATUS_AR={pending:'قيد مراجعة الدفع ⏳',confirmed:'تمت الموافقة وفي قائمة التنفيذ ✅',
+  approved:'تمت الموافقة وفي قائمة التنفيذ ✅',done:'تم التنفيذ 🎉',rejected:'تم رفض الطلب ❌',cancelled:'تم إلغاء الطلب ❌'};
 function telegramOrderMessage(item,isRedemption){
   const status=item.status==='pending'&&(isRedemption||item.payWith==='coins')?'قيد المراجعة ⏳':(TELEGRAM_ORDER_STATUS_AR[item.status]||item.status);
   const title=isRedemption?'طلب استبدال الكوينز':'طلبك في JO Data';
@@ -1443,7 +1445,7 @@ function telegramOrderMessage(item,isRedemption){
   if(item.status==='pending')extra=(isRedemption||item.payWith==='coins')
     ?'\nالكوينز محجوزة، وهنبعتلك تحديث هنا أول ما الحالة تتغير.'
     :'\nطلب التحويل منتظر تأكيد وصول المبلغ، وهنبعتلك تحديث هنا أول ما الحالة تتغير.';
-  else if(item.status==='confirmed'||item.status==='approved')extra='\nطلبك دخل التنفيذ، وهنبعتلك تحديث هنا أول ما يكتمل.';
+  else if(item.status==='confirmed'||item.status==='approved')extra='\nطلبك في قائمة التنفيذ، وهنبعتلك تحديث هنا أول ما يكتمل.';
   else if(item.status==='rejected'||item.status==='cancelled')extra='\nلو كنت حوّلت فعلًا، كلّمنا واتساب بكود التتبع عشان نراجع التحويل.';
   return 'JO Data 👑\n'+title+'\n'+detail+'\n\nهذا كود تتبع الطلب\n'+item.id+'\n\nحالة الطلب: '+status+extra;
 }
@@ -1496,7 +1498,7 @@ function setupTelegramMenuButton(){
 // مخترعة، ومفيش وعد بشحن فوري/تلقائي أو مهام وإعلانات شغالة. البوت
 // بيوجّه العميل للتطبيق أو دعم واتساب، وإثبات الرقم زي ما هو بالظبط.
 const TELEGRAM_DOWNLOAD_URL='https://jo-data-server-production.up.railway.app/download/jo-data.apk';
-const TELEGRAM_SUPPORT_URL='https://wa.me/20'+FREE_WHATSAPP_SUPPORT_NUMBER.slice(1);
+const TELEGRAM_SUPPORT_URL='https://wa.me/20'+SUPPORT_WHATSAPP_NUMBER.slice(1);
 const TELEGRAM_FAQ_TEXTS={
   menu:'أهلًا بيك في JO Data 👑\nأنا أقدر أساعدك في إثبات رقمك والرد على أسئلتك.\nاختار من الأزرار اللي تحت، أو اكتب سؤالك على طول.',
   download:'📲 تحميل / تحديث\nاختار اللي محتاجه من الأزرار اللي تحت.',
@@ -1514,13 +1516,13 @@ const TELEGRAM_FAQ_TEXTS={
   support:'💬 دعم JO Data\nاختار طريقة التواصل من الأزرار اللي تحت.',
   download_app:'📲 تحميل التطبيق\nحمّل JO Data من الرابط الرسمي ده:\n'+TELEGRAM_DOWNLOAD_URL+'\nنزّل الملف وثبّته، ولو موبايلك سألك عن السماح بالتثبيت وافق من الإعدادات.',
   download_update:'🔄 تحديث النسخة\nنزّل النسخة الجديدة من نفس الرابط الرسمي:\n'+TELEGRAM_DOWNLOAD_URL+'\nوثبّتها فوق النسخة اللي عندك على طول، وبياناتك وحسابك هيفضلوا زي ما هما. متسمحش التطبيق القديم قبل التحديث.',
-  download_install:'🛠️ مشكلة في التثبيت\nاتأكد إن عندك مساحة فاضية على الموبايل، ونزّل الملف من الرابط الرسمي تاني. لو الموبايل منع التثبيت، اسمح بالتثبيت من المتصفح اللي نزّلت منه من إعدادات الموبايل. ولو لسه في مشكلة، كلّم الدعم واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+' وابعت صورة رسالة الخطأ.',
+  download_install:'🛠️ مشكلة في التثبيت\nاتأكد إن عندك مساحة فاضية على الموبايل، ونزّل الملف من الرابط الرسمي تاني. لو الموبايل منع التثبيت، اسمح بالتثبيت من المتصفح اللي نزّلت منه من إعدادات الموبايل. ولو لسه في مشكلة، كلّم الدعم واتساب على '+SUPPORT_WHATSAPP_NUMBER+' وابعت صورة رسالة الخطأ.',
   order_how:'🛒 طريقة الطلب\n1) افتح التطبيق واختار الشركة والباقة أو الخدمة.\n2) اكتب الرقم اللي هيتشحن صح.\n3) اختار طريقة الدفع وحوّل المبلغ زي ما التطبيق موضّح.\n4) احتفظ بكود تتبع الطلب. طلبك بيتراجع وبيتنفذ بعد تأكيد وصول التحويل.',
   order_pay:'💳 طرق الدفع\nادفع بالطريقة اللي التطبيق موضّحها وقت الطلب، وحوّل المبلغ بالظبط زي ما هو مكتوب. في طلبات الخدمات والفواتير، رسوم خدمة JO Data نص جنيه (0.5 جنيه)، وبتظهر في تفصيل الإجمالي قبل تأكيد الطلب: مبلغ الخدمة أو الفاتورة + 0.5 = الإجمالي. مثال: فاتورة 19.5 جنيه إجماليها 20 جنيه. الرسوم واضحة قدامك قبل التأكيد، بدون أي مفاجآت 👑 احتفظ بإثبات التحويل وكود تتبع الطلب. متبعتش الرقم السري لمحفظتك لأي حد أبدًا، إحنا مش بنطلبه.',
   order_gift:'🎁 إهداء باقة\nمن التطبيق اختار الباقة، ودوس إهداء، واكتب رقم اللي هتهديه واسمه ورسالتك. الباقة هتتشحن على رقمه هو بعد تأكيد الدفع، وتقدر تتابع الطلب من حسابك.',
   verify_telegram:'✅ إثبات الرقم من تيليجرام\nافتح التطبيق وروح قسم «اكسب» ودوس «أكّد رقمي من تيليجرام»، وبعدين شارك رقمك من الزر الرسمي هنا في البوت. لازم تيليجرام يكون على نفس رقم حسابك الأساسي، والإثبات بيتم تلقائيًا.',
-  verify_whatsapp:'✅ إثبات الرقم من واتساب\nافتح التطبيق وروح قسم «اكسب» وجهّز رسالة إثبات الرقم، وابعتها من واتسابك برقم حسابك نفسه. الرقم بيتأكد بعد مراجعة الرسالة، فاستنى شوية وارجع حدّث حالتك في التطبيق.',
-  verify_problem:'⚠️ الرقم مختلف / مشكلة إثبات\nلازم رقم تيليجرام أو واتساب يكون هو رقم حسابك الأساسي نفسه، وكل جهاز ليه رقم أساسي واحد. لو شاركت رقم مختلف أو الرابط انتهى، ارجع للتطبيق ودوس زر الإثبات تاني عشان يوصلك رابط جديد. ولو لسه المشكلة موجودة، كلّم الدعم واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+'.',
+  verify_whatsapp:'✅ إثبات الرقم من واتساب\nافتح التطبيق وروح قسم «اكسب» وجهّز رسالة إثبات الرقم، وابعتها من واتسابك برقم حسابك نفسه إلى واتساب أعمال JO Data على '+FREE_WHATSAPP_VERIFICATION_NUMBER+'. الكود صالح 30 دقيقة، والرقم بيتأكد بعد مراجعة الرسالة والموافقة عليها، فاستنى شوية وارجع حدّث حالتك في التطبيق.',
+  verify_problem:'⚠️ الرقم مختلف / مشكلة إثبات\nلازم رقم تيليجرام أو واتساب يكون هو رقم حسابك الأساسي نفسه، وكل جهاز ليه رقم أساسي واحد. لو شاركت رقم مختلف أو الرابط انتهى، ارجع للتطبيق ودوس زر الإثبات تاني عشان يوصلك رابط جديد. ولو لسه المشكلة موجودة، كلّم الدعم واتساب على '+SUPPORT_WHATSAPP_NUMBER+'.',
   coins_earn:'🪙 اكسب كوينز\n20 كوينز = 1 جنيه، وتقدر تكسب لحد 100 كوينز في اليوم من كل الطرق مع بعض. الهدايا موجودة في قسم «اكسب»، والمهام والإعلانات هتظهر هناك لما تتفتح.',
   coins_redeem:'💰 استبدل الكوينز\nالاستبدال بيبدأ من 100 كوينز من الكوينز اللي كسبتها، من قسم «اكسب» في التطبيق. الكوينز اللي اشتريتها بتتصرف على الباقات جوه التطبيق بس. ولازم رقمك يكون مؤكد قبل الاستبدال.',
   coins_gift:'🎁 اهدي بالكوينز\nاختار الباقة من التطبيق وادفع بالكوينز، أو اهدي باقة لحد بتحبه من كوينزك بكتابة رقمه واسمه. لو الطلب اترفض، الكوينز بترجع لحسابك زي ما هي.',
@@ -1529,18 +1531,18 @@ const TELEGRAM_FAQ_TEXTS={
   services_electricity:'💡 الكهرباء\nمن قسم «خدمات» في التطبيق اختار الكهرباء وشركتك، واكتب بياناتك صح. المبلغ النهائي هيتأكد معاك قبل التنفيذ. رسوم خدمة JO Data نص جنيه (0.5 جنيه) ثابتة على طلبات الخدمات، وبتظهر في تفصيل الإجمالي قبل تأكيد الطلب: مبلغ الخدمة أو الفاتورة + 0.5 = الإجمالي اللي هتدفعه. مثال: فاتورة 19.5 جنيه إجماليها 20 جنيه. الرسوم واضحة قدامك قبل التأكيد، بدون أي مفاجآت 👑',
   services_water:'💧 المياه\nمن قسم «خدمات» في التطبيق اختار المياه وشركتك، واكتب بياناتك صح. المبلغ النهائي هيتأكد معاك قبل التنفيذ. رسوم خدمة JO Data نص جنيه (0.5 جنيه) ثابتة على طلبات الخدمات، وبتظهر في تفصيل الإجمالي قبل تأكيد الطلب: مبلغ الخدمة أو الفاتورة + 0.5 = الإجمالي اللي هتدفعه. مثال: فاتورة 19.5 جنيه إجماليها 20 جنيه. الرسوم واضحة قدامك قبل التأكيد، بدون أي مفاجآت 👑',
   services_landline:'☎️ خط أرضي ونت أرضي\nمن قسم «خدمات» في التطبيق اختار الخط الأرضي والنت الأرضي وشركتك، واكتب الرقم صح. المبلغ النهائي هيتأكد معاك قبل التنفيذ. رسوم خدمة JO Data نص جنيه (0.5 جنيه) ثابتة على طلبات الخدمات، وبتظهر في تفصيل الإجمالي قبل تأكيد الطلب: مبلغ الخدمة أو الفاتورة + 0.5 = الإجمالي اللي هتدفعه. مثال: فاتورة 19.5 جنيه إجماليها 20 جنيه. الرسوم واضحة قدامك قبل التأكيد، بدون أي مفاجآت 👑',
-  tracking_status:'🔎 حالة الطلب\nلو ربطت تيليجرام من التطبيق، كود تتبع كل طلب جديد وتحديثات حالته هيوصلوك هنا تلقائيًا. وحالة طلبك بتبان كمان في التطبيق في طلباتك. عشان خصوصيتك، البوت مش بيعرض بيانات طلب قديم هنا. ولو عايز تلغي طلبك أو محتاج مساعدة، كلّم الدعم واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+' وابعت كود تتبع الطلب بس.',
-  tracking_code:'🧾 كود التتبع\nكود تتبع الطلب بيظهرلك في التطبيق بعد ما تعمل الطلب، احتفظ بيه دايمًا. لو ضاع منك، هتلاقي طلبك في التطبيق، أو كلّم الدعم واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+' من رقمك.',
-  tracking_late:'⏳ الطلب اتأخر\nالطلب بيتنفذ بعد مراجعة وتأكيد وصول التحويل، فاتأكد إنك حوّلت المبلغ بالظبط زي ما التطبيق موضّح. لو عدى وقت طويل، كلّم الدعم واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+' وابعت كود تتبع الطلب بس، من غير أي رقم سري.',
+  tracking_status:'🔎 حالة الطلب\nلو ربطت تيليجرام من التطبيق، كود تتبع كل طلب جديد وتحديثات حالته هيوصلوك هنا تلقائيًا. وحالة طلبك بتبان كمان في التطبيق في طلباتك. عشان خصوصيتك، البوت مش بيعرض بيانات طلب قديم هنا. ولو عايز تلغي طلبك أو محتاج مساعدة، كلّم الدعم واتساب على '+SUPPORT_WHATSAPP_NUMBER+' وابعت كود تتبع الطلب بس.',
+  tracking_code:'🧾 كود التتبع\nكود تتبع الطلب بيظهرلك في التطبيق بعد ما تعمل الطلب، احتفظ بيه دايمًا. لو ضاع منك، هتلاقي طلبك في التطبيق، أو كلّم الدعم واتساب على '+SUPPORT_WHATSAPP_NUMBER+' من رقمك.',
+  tracking_late:'⏳ الطلب اتأخر\nالطلب بيتنفذ بعد مراجعة وتأكيد وصول التحويل، فاتأكد إنك حوّلت المبلغ بالظبط زي ما التطبيق موضّح. لو عدى وقت طويل، كلّم الدعم واتساب على '+SUPPORT_WHATSAPP_NUMBER+' وابعت كود تتبع الطلب بس، من غير أي رقم سري.',
   cancel_vodafone:'🚫 إلغاء فودافون\nالكود الرسمي لإدارة باقتك وعروض الإلغاء في فودافون: *2000#\nالعرض حسب خطك وباقتك ومش مضمون لكل الخطوط. ومتديش أي كود أو رقم سري لحد بيكلمك على إنه من الشركة.',
   cancel_etisalat:'🚫 إلغاء اتصالات\nالكود الرسمي لإدارة باقتك وعروض الإلغاء في اتصالات: *566#\nالعرض حسب خطك وباقتك ومش مضمون لكل الخطوط. ومتديش أي كود أو رقم سري لحد بيكلمك على إنه من الشركة.',
   cancel_orange:'🚫 إلغاء أورانج\nالكود الرسمي لإدارة باقتك وعروض الإلغاء في أورانج: #0#\nالعرض حسب خطك وباقتك ومش مضمون لكل الخطوط. ومتديش أي كود أو رقم سري لحد بيكلمك على إنه من الشركة.',
   cancel_we:'🚫 إلغاء WE\nالكود الرسمي لإدارة باقتك وعروض الإلغاء في WE: *999#\nالعرض حسب خطك وباقتك ومش مضمون لكل الخطوط. ومتديش أي كود أو رقم سري لحد بيكلمك على إنه من الشركة.',
-  support_whatsapp:'💬 الدعم واتساب\nكلّمنا واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+'\n'+TELEGRAM_SUPPORT_URL+'\nابعت سؤالك أو كود تتبع الطلب، ومتشاركش الرقم السري لمحفظتك مع أي حد.',
-  support_telegram:'💬 دعم تيليجرام\nإنت بتكلمنا هنا على البوت 👑 اختار من القائمة الرئيسية اللي تحت، أو اكتب سؤالك بكلمات بسيطة وهنرد عليك. ولو محتاج حد يساعدك بنفسه، الدعم واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+'.',
-  unknown:'معلش، مفهمتش سؤالك بالظبط 🙏\nاختار من الأزرار اللي تحت، أو اكتب سؤالك بكلمات بسيطة. ولو محتاج حد يساعدك، الدعم واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+'.',
+  support_whatsapp:'💬 الدعم واتساب\nكلّمنا واتساب على '+SUPPORT_WHATSAPP_NUMBER+'\n'+TELEGRAM_SUPPORT_URL+'\nابعت سؤالك أو كود تتبع الطلب، ومتشاركش الرقم السري لمحفظتك مع أي حد.',
+  support_telegram:'💬 دعم تيليجرام\nإنت بتكلمنا هنا على البوت 👑 اختار من القائمة الرئيسية اللي تحت، أو اكتب سؤالك بكلمات بسيطة وهنرد عليك. ولو محتاج حد يساعدك بنفسه، الدعم واتساب على '+SUPPORT_WHATSAPP_NUMBER+'.',
+  unknown:'معلش، مفهمتش سؤالك بالظبط 🙏\nاختار من الأزرار اللي تحت، أو اكتب سؤالك بكلمات بسيطة. ولو محتاج حد يساعدك، الدعم واتساب على '+SUPPORT_WHATSAPP_NUMBER+'.',
   nontext:'وصلتني رسالتك 👑\nأنا أقدر أرد على الأسئلة المكتوبة. اكتب سؤالك، أو اختار من الأزرار اللي تحت.',
-  busy:'رسايلك كتير ورا بعض 🙏 استنى دقيقة وجرّب تاني، أو كلّم الدعم واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+'.'
+  busy:'رسايلك كتير ورا بعض 🙏 استنى دقيقة وجرّب تاني، أو كلّم الدعم واتساب على '+SUPPORT_WHATSAPP_NUMBER+'.'
 };
 function telegramFaqKeyboard(){
   return {reply_markup:{inline_keyboard:[
@@ -1548,7 +1550,7 @@ function telegramFaqKeyboard(){
     [{text:'🛒 الطلب والدفع',callback_data:'faq:order'},{text:'✅ إثبات الرقم',callback_data:'faq:verify'}],
     [{text:'🪙 الكوينز والكسب',callback_data:'faq:coins'},{text:'🧾 خدمات وفواتير',callback_data:'faq:services'}],
     [{text:'🔎 تتبع الطلب',callback_data:'faq:tracking'},{text:'🚫 عروض الإلغاء',callback_data:'faq:cancel'}],
-    [{text:'💬 الدعم واتساب',url:TELEGRAM_SUPPORT_URL},{text:'🏠 القائمة الرئيسية',callback_data:'faq:menu'}],
+    [{text:'💬 الدعم',callback_data:'faq:support'},{text:'🏠 القائمة الرئيسية',callback_data:'faq:menu'}],
   ]}};
 }
 // كل زرار رئيسي بيفتح اختيارات فرعية واضحة قبل الرد النصي، وكل رد
@@ -1940,13 +1942,27 @@ function sendWhatsAppOtp(phone,code){
 
 // ---------- حدود المحاولات ----------
 // آخر قيمة في X-Forwarded-For أضافها بروكسي Railway؛ الأولى يكتبها العميل ويمكن تزويرها.
+function isPrivateIp(ip){
+  const v=String(ip||'').replace(/^::ffff:/i,'');
+  if(v==='::1'||v==='127.0.0.1')return true;
+  const m=v.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if(m){const a=Number(m[1]),b=Number(m[2]);
+    return a===10||a===127||(a===172&&b>=16&&b<=31)||(a===192&&b===168)||(a===169&&b===254);}
+  return /^(fc|fd|fe80):/i.test(v);
+}
 function clientIp(req){
-  const parts=String(req.headers['x-forwarded-for']||'').split(',');
-  const forwarded=parts[parts.length-1].trim().replace(/^\[|\]$/g,'').split('%')[0];
-  const ipv4=/^\d{1,3}(\.\d{1,3}){3}$/.test(forwarded)&&forwarded.split('.').every(n=>Number(n)<=255);
-  const ipv6=/^[0-9a-fA-F:]{3,45}$/.test(forwarded)&&forwarded.includes(':');
-  if(ipv4||ipv6)return forwarded;
-  return String(req.socket&&req.socket.remoteAddress||'unknown');
+  const remote=String(req.socket&&req.socket.remoteAddress||'unknown').replace(/^::ffff:/i,'');
+  // X-Forwarded-For يُصدق فقط لو الاتصال جاي من بروكسي داخلي (Railway)؛
+  // اتصال مباشر من الإنترنت يقدر يزوّر الهيدر فنتجاهله تمامًا.
+  // وآخر قيمة في السلسلة هي اللي أضافها البروكسي، الأولى يكتبها العميل.
+  if(isPrivateIp(remote)){
+    const parts=String(req.headers['x-forwarded-for']||'').split(',');
+    const forwarded=parts[parts.length-1].trim().replace(/^\[|\]$/g,'').split('%')[0].replace(/^::ffff:/i,'');
+    const ipv4=/^\d{1,3}(\.\d{1,3}){3}$/.test(forwarded)&&forwarded.split('.').every(n=>Number(n)<=255);
+    const ipv6=/^[0-9a-fA-F:]{3,45}$/.test(forwarded)&&forwarded.includes(':');
+    if(ipv4||ipv6)return forwarded;
+  }
+  return remote;
 }
 const rateBuckets=new Map();
 let rateBucketsLastSweep=0;
@@ -2555,8 +2571,15 @@ const server=http.createServer(async(req,res)=>{
         return send(req,res,400,{error:'invalid payment confirmation',code:'payment_confirmation_invalid'});
       const previous=db.paymentConfirmations[eventId];
       if(previous){
-        if(previous.orderId===orderId&&previous.amountPiasters===amountPiasters&&previous.currency==='EGP')
+        if(previous.orderId===orderId&&previous.amountPiasters===amountPiasters&&previous.currency==='EGP'&&previous.provider===provider)
           return send(req,res,200,{ok:true,duplicate:true,orderId,autoApproved:previous.autoApproved===true});
+        // نفس eventId بتفاصيل أو مزوّد مختلف: تعارض مسجل، لا اعتماد مكرر.
+        if(!Array.isArray(db.paymentConfirmationConflicts))db.paymentConfirmationConflicts=[];
+        db.paymentConfirmationConflicts.push({eventId,orderId,provider,previousProvider:previous.provider||'',
+          amountPiasters,at:new Date().toISOString()});
+        if(db.paymentConfirmationConflicts.length>200)
+          db.paymentConfirmationConflicts=db.paymentConfirmationConflicts.slice(-200);
+        save();
         return send(req,res,409,{error:'payment event already used for different details',code:'payment_event_conflict'});
       }
       const o=db.orders.find(x=>x.id===orderId);
@@ -2759,7 +2782,7 @@ const server=http.createServer(async(req,res)=>{
 
     // إثبات الرقم تلقائيًا: العميل يطلب الكود على واتساب رقمه نفسه ويدخله،
     // إثبات مجاني: العميل يبعت بنفسه رسالة واتساب جاهزة من رقمه إلى رقم
-    // الدعم الثابت، والمالك يطابق رقم المرسل والكود ثم يوافق بضغطة واحدة.
+    // واتساب الأعمال الثابت، والمالك يطابق رقم المرسل والكود ثم يوافق بضغطة واحدة.
     // لا إرسال آلي ولا تكلفة على محمد، ولا إثبات من ادعاء التطبيق وحده.
     if(p==='/api/phone-verification/free-request'&&req.method==='POST'){
       const b=await body(req);
@@ -2930,6 +2953,12 @@ const server=http.createServer(async(req,res)=>{
           return send(req,res,200,{ok:true});
         }
         await answerCallback('');
+        if(cbChatType!=='private'){
+          // المجموعات: رد قصير آمن بس، والتفاصيل في خاص البوت.
+          await telegramSendMessage(cbChatId,'أهلًا بيك في JO Data 👑 كمّل مع البوت في الخاص عشان نساعدك بأمان.',
+            {reply_markup:{inline_keyboard:[[{text:'✈️ افتح البوت في الخاص',url:'https://t.me/'+TELEGRAM_BOT_USERNAME}]]}});
+          return send(req,res,200,{ok:true});
+        }
         await telegramSendMessage(cbChatId,TELEGRAM_FAQ_TEXTS[cbMatch[1]],telegramFaqKeyboardFor(cbMatch[1]));
         return send(req,res,200,{ok:true});
       }
@@ -2956,17 +2985,14 @@ const server=http.createServer(async(req,res)=>{
         else if(!limited)await reply(TELEGRAM_FAQ_TEXTS[topic]||TELEGRAM_FAQ_TEXTS.unknown,telegramFaqKeyboardFor(topic));
       };
       if(chatType!=='private'){
-        // الجروبات: مفيش إثبات رقم ولا رد على كلام عام. بس أمر موجه
-        // للبوت باسمه يترد عليه بالقائمة/الموضوع، من غير أي بيانات.
-        if(startMatch||isPlainObject(message.contact)){
-          if(addressedToUs){recordTelegramBotUser(fromId,now);await faqReply('verify');}
-          return send(req,res,200,{ok:true});
-        }
-        if(!commandMatch||!addressedToUs)return send(req,res,200,{ok:true});
+        // الجروبات: مفيش إثبات رقم ولا محتوى طويل ولا بيانات. أمر موجه
+        // للبوت باسمه يترد عليه برد قصير آمن وزر فتح البوت في الخاص.
+        if(!commandMatch&&!startMatch&&!isPlainObject(message.contact))return send(req,res,200,{ok:true});
+        if(!addressedToUs&&!startMatch)return send(req,res,200,{ok:true});
         recordTelegramBotUser(fromId,now);
-        const groupCommand=commandMatch[1].toLowerCase();
-        await faqReply(groupCommand==='support'?'support':
-          groupCommand==='download'?'download':'menu');
+        const limited=telegramFaqRateLimited(chatId,fromId);
+        if(!limited)await reply('أهلًا بيك في JO Data 👑 كمّل مع البوت في الخاص عشان نساعدك بأمان.',
+          {reply_markup:{inline_keyboard:[[{text:'✈️ افتح البوت في الخاص',url:'https://t.me/'+TELEGRAM_BOT_USERNAME}]]}});
         return send(req,res,200,{ok:true});
       }
       if(addressedToOther)return send(req,res,200,{ok:true});
@@ -3640,6 +3666,29 @@ const server=http.createServer(async(req,res)=>{
       acc.wheelSpinsToday+=1;save();
       return send(req,res,200,{ok:true,prize:WHEEL_PRIZE_COINS,prizeCoins:WHEEL_PRIZE_COINS,creditedCoins:credited,spinsToday:acc.wheelSpinsToday,spinsRemaining:WHEEL_MAX_SPINS_PER_DAY-acc.wheelSpinsToday,activityToday:acc.activityToday,nextRequiredActivityToday:acc.wheelSpinsToday<WHEEL_MAX_SPINS_PER_DAY?(acc.wheelSpinsToday+1)*WHEEL_ACTIVITY_PER_SPIN:null,account:publicAccount(acc)});
     }
+    // تقليل حجز حد الطلبات المعلقة برقم الغير: الطلب النقدي المعلق أكثر
+    // من 72 ساعة من غير تأكيد دفع ينتهي ويتلغي (لا كوينز محجوزة فيه)،
+    // وطلبات نقدية معلقة لنفس الرقم من أكثر من 3 مصادر مختلفة تتوقف،
+    // بينما الشحن السريع المشروع من نفس الجهاز يفضل لحد 10 زي ما هو.
+    // الصرف نفسه يفضل مقفلًا بتأكيد محمد في كل الحالات.
+    const expireStalePendingCash=()=>{
+      const cutoff=Date.now()-72*60*60*1000;let changed=false;
+      for(const o of db.orders){
+        if(o.status==='pending'&&o.payWith==='cash'&&!o.paymentConfirmedAt&&
+           Date.parse(o.createdAt||'')<cutoff){
+          o.status='cancelled';o.expiredAt=new Date().toISOString();
+          o.updatedAt=o.expiredAt;changed=true;notifyTelegramNewOrder(o);
+        }
+      }
+      if(changed)save();
+    };
+    const pendingCashAbuse=(phone,ipHash,deviceId)=>{
+      const pending=db.orders.filter(o=>o.phone===phone&&o.status==='pending'&&o.payWith==='cash');
+      if(pending.length>=10)return true;
+      const sources=new Set(pending.map(o=>o.deviceId||o.ipHash||'unknown'));
+      const mine=deviceId||ipHash;
+      return sources.size>=3&&!sources.has(mine)&&!sources.has(ipHash);
+    };
     // الطلبات: كاش (شحن سريع بدون تسجيل مسموح) أو كوينز (جهاز مسجل + رقم مُثبت + حجز فوري).
     // هدية باقة بالكوينز: phone هو رقم الصديق اللي هيتشحن، وpayerPhone هو حساب
     // المرسل اللي تتخصم منه الكوينز وترجع له كاملة مرة واحدة لو اترفضت.
@@ -3695,11 +3744,11 @@ const server=http.createServer(async(req,res)=>{
         const previousOrder=db.orders.find(o=>o.id===previousIdem.refId);
         if(previousOrder)return send(req,res,200,{order:publicOrder(previousOrder),duplicate:true});
       }
-      const pendingForPhone=db.orders.filter(o=>o.phone===phone&&o.status==='pending').length;
+      expireStalePendingCash();
       const ipHash=crypto.createHash('sha256').update(clientIp(req)).digest('hex');
       const pendingForIp=db.orders.filter(o=>o.ipHash===ipHash&&o.status==='pending').length;
-      if(pendingForPhone>=10||pendingForIp>=30)
-        return send(req,res,429,{error:'عندك طلبات لسه بتتراجع، كلمنا على واتساب وهنراجعها معاك على طول',code:'too_many_pending_orders'});
+      if(pendingCashAbuse(phone,ipHash,validDeviceId(b.deviceId)||'')||pendingForIp>=30)
+        return send(req,res,429,{error:'عندك طلبات لسه بتتراجع، كلمنا على واتساب وهنراجعها معاك',code:'too_many_pending_orders'});
       const cleanText=(v,max)=>typeof v==='string'?v.trim().slice(0,max):'';
       const account=findAccount(phone);
       const totalPrice=sellingPrice(amount);
@@ -3764,7 +3813,7 @@ const server=http.createServer(async(req,res)=>{
         }
         const pendingForPhone=db.orders.filter(o=>o.phone===phone&&o.status==='pending').length;
         if(pendingForPhone>=10)
-          return send(req,res,429,{error:'عندك طلبات لسه بتتراجع، كلمنا على واتساب وهنراجعها معاك على طول',code:'too_many_pending_orders'});
+          return send(req,res,429,{error:'عندك طلبات لسه بتتراجع، كلمنا على واتساب وهنراجعها معاك',code:'too_many_pending_orders'});
         const cleanText=(v,max)=>typeof v==='string'?v.trim().slice(0,max):'';
         const o={id:newOrderId(),type:'coin-topup',packCoins,phone,
           carrier:'coins',carrierKey:'coins',carrierName:'شحن كوينز',
@@ -3816,18 +3865,18 @@ const server=http.createServer(async(req,res)=>{
       }else{
         if(!['vodafone_cash','etisalat_cash','orange_cash','we_pay','instapay','bank_wallet','any_other'].includes(String(b.paymentMethod||'')))
           return send(req,res,400,{error:'اختار وسيلة الدفع',code:'payment_method_required'});
+        expireStalePendingCash();
         const ipHash=crypto.createHash('sha256').update(clientIp(req)).digest('hex');
-        const pendingForPhone=db.orders.filter(o=>o.phone===phone&&o.status==='pending').length;
         const pendingForIp=db.orders.filter(o=>o.ipHash===ipHash&&o.status==='pending').length;
-        if(pendingForPhone>=10||pendingForIp>=30)
-          return send(req,res,429,{error:'عندك طلبات لسه بتتراجع، كلمنا على واتساب وهنراجعها معاك على طول',code:'too_many_pending_orders'});
+        if(pendingCashAbuse(phone,ipHash,validDeviceId(b.deviceId)||'')||pendingForIp>=30)
+          return send(req,res,429,{error:'عندك طلبات لسه بتتراجع، كلمنا على واتساب وهنراجعها معاك',code:'too_many_pending_orders'});
       }
       if(payWith==='coins'){
         const pendingForPayer=db.orders.filter(o=>o.status==='pending'&&
           normalizePhone(o.payerPhone||o.accountPhone||o.phone)===payerPhone).length;
         const pendingForRecipient=db.orders.filter(o=>o.phone===phone&&o.status==='pending').length;
         if(pendingForPayer>=10||pendingForRecipient>=10)
-          return send(req,res,429,{error:'عندك طلبات لسه بتتراجع، كلمنا على واتساب وهنراجعها معاك على طول',code:'too_many_pending_orders'});
+          return send(req,res,429,{error:'عندك طلبات لسه بتتراجع، كلمنا على واتساب وهنراجعها معاك',code:'too_many_pending_orders'});
       }
       let coinsHeldPurchased=0,coinsHeldEarned=0;
       if(payWith==='coins'){
@@ -3994,7 +4043,9 @@ const server=http.createServer(async(req,res)=>{
       save();notifyTelegramOrder(r,a.phone,true);
       return send(req,res,201,{redemption:publicRedemption(r),balance:a.coins});
     }
-    // إلغاء العميل لاستبدال معلق من جهازه المسجل: رد الكوينز مرة واحدة.
+    // إلغاء العميل لاستبدال معلق أو معتمد تلقائيًا قبل تنفيذ المالك، من جهازه
+    // المسجل: رد الكوينز مرة واحدة. الفحص وتغيير الحالة متزامنان بلا await
+    // بينهما، فسباق الإلغاء مع إكمال المالك يكسبه طرف واحد بس.
     if(p==='/api/redemptions/cancel'&&req.method==='POST'){
       const b=await body(req);
       const phone=normalizePhone(b.phone);
@@ -4010,8 +4061,8 @@ const server=http.createServer(async(req,res)=>{
       ensureAccountFields(a);
       if(r.status==='cancelled'&&r.coinsRefunded)
         return send(req,res,200,{ok:true,redemption:publicRedemption(r),balance:a.coins,duplicate:true});
-      if(r.status!=='pending')
-        return send(req,res,409,{error:'الاستبدال ده مش معلق ومش قابل للإلغاء من التطبيق',code:'redemption_not_pending',status:r.status});
+      if(r.status!=='pending'&&r.status!=='approved')
+        return send(req,res,409,{error:'الاستبدال ده اتنفذ أو اتقفل ومش قابل للإلغاء من التطبيق',code:'redemption_not_cancellable',status:r.status});
       r.status='cancelled';r.updatedAt=new Date().toISOString();
       if(!r.coinsRefunded){refundEarnedCoins(a,r.coins);r.coinsRefunded=true;}
       save();notifyTelegramOrder(r,a.phone,true);

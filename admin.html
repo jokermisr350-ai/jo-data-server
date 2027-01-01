@@ -139,7 +139,7 @@ label{font-weight:700}
           <h3 style="margin:0">الموافقة التلقائية 👑</h3>
           <span class="status pending" id="autoApprovalState">جارٍ التحميل…</span>
         </div>
-        <p class="muted" id="autoApprovalText">طلبات الكوينز المحجوزة فعليًا تدخل التنفيذ تلقائيًا. طلبات التحويل النقدي والخدمات وشراء الكوينز لا تُعتمد تلقائيًا إلا بعد تأكيد دفع رسمي من بوابة دفع مستقبلية، والتنفيذ الفعلي يظل يدويًا حتى ربط الموزع.</p>
+        <p class="muted" id="autoApprovalText">طلبات الكوينز المحجوزة فعليًا تدخل قائمة التنفيذ تلقائيًا. طلبات التحويل النقدي والخدمات وشراء الكوينز لا تُعتمد تلقائيًا إلا بعد تأكيد دفع رسمي من بوابة دفع مستقبلية، والتنفيذ الفعلي يظل يدويًا حتى ربط الموزع.</p>
         <div class="actions">
           <button type="button" id="autoApprovalToggle" class="ok">تشغيل / إيقاف</button>
         </div>
@@ -183,7 +183,7 @@ label{font-weight:700}
       <p class="muted small" id="telegramBotUsers">مستخدمي بوت تيليجرام: — (العدّ من وقت تفعيل العدّاد)</p>
       <p class="muted small" id="telegramStatus">إثبات تيليجرام بيتم تلقائيًا لما العميل يشارك رقمه من البوت، من غير موافقة منك، وأكواد تتبع طلباته وحالاتها بتوصله على البوت تلقائيًا. الميزة مقفولة لحد ما تحط مفتاح البوت واسم البوت وسر الويب هوك في متغيرات Railway بنفسك.</p>
       <h3>طلبات إثبات واتساب المجانية</h3>
-      <p class="muted small">العميل بيبعت رسالة جاهزة من واتسابه إلى رقم الدعم 01122164070. قبل الموافقة اتأكد من واتساب الأعمال إن رقم المرسل هو رقم الحساب نفسه وإن الكود في الرسالة مطابق للكود الظاهر هنا. لو الرقم أو الكود مختلف، ما توافقش.</p>
+      <p class="muted small">العميل بيبعت رسالة جاهزة من واتسابه إلى واتساب أعمال JO Data على 01133730687. رقم الدعم العام والتحويل منفصل وهو 01122164070. قبل الموافقة اتأكد من واتساب الأعمال إن رقم المرسل هو رقم الحساب نفسه وإن الكود في الرسالة مطابق للكود الظاهر هنا. لو الرقم أو الكود مختلف، ما توافقش.</p>
       <div id="freeVerificationList"></div>
       <h3>إثبات رقم يدويًا</h3>
       <div class="row">
@@ -268,7 +268,7 @@ label{font-weight:700}
 /* ===== الحالة: التوكن في ذاكرة الصفحة فقط، ولا يُخزَّن في المتصفح إطلاقًا ===== */
 var state={token:'',orders:[],redemptions:[],accounts:[],pendingRegistrations:[],autoApproval:null,busy:false,catalogDirty:false,orderFilter:'all',redFilter:'all',accFilter:'all'};
 var CARRIERS={vodafone:'فودافون',etisalat:'اتصالات',orange:'أورانج',we:'WE'};
-var STATUS={pending:'معلق ⏳',confirmed:'تمت الموافقة — جاري التنفيذ ✅',approved:'تمت الموافقة — جاري التنفيذ ✅',done:'تم التنفيذ ✔️',cancelled:'ملغي ❌',rejected:'مرفوض ❌'};
+var STATUS={pending:'معلق ⏳',confirmed:'تمت الموافقة — في قائمة التنفيذ ✅',approved:'تمت الموافقة — في قائمة التنفيذ ✅',done:'تم التنفيذ ✔️',cancelled:'ملغي ❌',rejected:'مرفوض ❌'};
 
 function $(id){return document.getElementById(id);}
 function el(tag,cls,text){var n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=String(text);return n;}
@@ -416,7 +416,7 @@ function renderAutoApproval(){
     ?'آخر موافقة تلقائية: '+fmtTime(last.at)+' — طلب '+last.orderId+' — '+(last.reason==='coins_held'?'كوينز محجوزة':'تأكيد دفع رسمي')
     :'آخر موافقة تلقائية: لسه مفيش.';
   var txt=$('autoApprovalText');
-  if(txt)txt.textContent='طلبات الكوينز المحجوزة فعليًا '+(a.enabled?'تدخل التنفيذ تلقائيًا دلوقتي.':'منتظرة موافقتك لأن المفتاح موقوف.')
+  if(txt)txt.textContent='طلبات الكوينز المحجوزة فعليًا '+(a.enabled?'تدخل قائمة التنفيذ تلقائيًا دلوقتي.':'منتظرة موافقتك لأن المفتاح موقوف.')
     +' طلبات التحويل النقدي والخدمات وشراء الكوينز لا تُعتمد تلقائيًا إلا بعد تأكيد دفع رسمي'
     +(a.paymentConfirmationConfigured?' (بوابة التأكيد مهيأة).':' (بوابة التأكيد لسه مش مربوطة).')
     +' التنفيذ الفعلي يظل يدويًا حتى ربط الموزع.';
@@ -467,7 +467,7 @@ $('autoApprovalToggle').addEventListener('click',function(){
   if(!state.autoApproval)return;
   var next=!state.autoApproval.enabled;
   confirmAction(next?'تشغيل الموافقة التلقائية':'إيقاف الموافقة التلقائية',[
-    next?'طلبات الكوينز الجديدة المحجوزة فعليًا هتدخل التنفيذ تلقائيًا.':'طلبات الكوينز الجديدة هتفضل منتظرة موافقتك يدويًا.',
+    next?'طلبات الكوينز الجديدة المحجوزة فعليًا هتدخل قائمة التنفيذ تلقائيًا.':'طلبات الكوينز الجديدة هتفضل منتظرة موافقتك يدويًا.',
     'طلبات التحويل النقدي مش هتتعتمد تلقائيًا من غير تأكيد دفع رسمي، والتنفيذ الفعلي يدوي حتى ربط الموزع.'
   ],next?'أيوه، شغّلها':'أيوه، وقّفها',!next).then(function(yes){
     if(!yes)return;

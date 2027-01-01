@@ -12,6 +12,14 @@
 //   DATA_FILE أو DB_FILE: مسار data.json الصريح. أو DATA_DIR: مجلد البيانات (يفضل volume دائم في Railway).
 //     الافتراضي: data.json جنب هذا الملف. النسخة الاحتياطية دائمًا <data>.bak جنبه.
 //   CATALOG_SEED_FILE: مسار catalog.seed.json (الافتراضي جنب هذا الملف).
+//   تنبيه تيليجرام للمالك (8.9): ربط حساب المالك من لوحة التحكم فقط بكود قصير العمر
+//     + مشاركة الرقم بالزر الرسمي، وتنبيه فوري بزرّي تأكيد الدفع/الرفض عند كل طلب
+//     نقدي جديد (باقة/خدمة/شراء كوينز). لا توكن ولا كلمة سر في الشات أبدًا.
+//     OWNER_TELEGRAM_LINK_TTL_MS (افتراضي 10 دقائق) وOWNER_TELEGRAM_RETRY_BASE_MS
+//     (افتراضي 30 ثانية، محاولات محدودة) للضبط/الاختبار.
+//   BACKUP_INTERVAL_MS: فترة فحص النسخ الاحتياطي التلقائي (افتراضي ساعة)،
+//     وBACKUP_KEEP: عدد النسخ المحفوظة في مجلد backups جنب ملف البيانات (افتراضي 24).
+//     النسخة لا تحتوي أي سر من متغيرات البيئة، وتنزيلها للمالك فقط من اللوحة.
 //   APP_DOWNLOAD_URL: رابط تحميل التطبيق الاحتياطي لصفحة /ref لو إعداد تحديث التطبيق في اللوحة فاضي (https فقط).
 //   ملف jo-data.apk جنب هذا الملف يُقدَّم من دومين السيرفر نفسه على /download/jo-data.apk
 //   (و/jo-data.apk) باسم تنزيل واضح jo-data.apk، حتى يرى العميل اسم JO Data لا اسم خدمة استضافة.
@@ -127,6 +135,10 @@ const TELEGRAM_WEBHOOK_SECRET=String(process.env.TELEGRAM_WEBHOOK_SECRET||'').tr
 const TELEGRAM_API_BASE_URL=String(process.env.TELEGRAM_API_BASE_URL||'https://api.telegram.org').replace(/\/+$/,'');
 const TELEGRAM_LINK_TTL_MS=Math.max(1000,Math.min(60*60*1000,parseInt(process.env.TELEGRAM_LINK_TTL_MS,10)||15*60*1000));
 const TELEGRAM_MAX_REQUESTS_PER_DAY=5;
+// ربط تيليجرام المالك: كود من اللوحة المسجلة فقط، قصير العمر ومرة واحدة.
+const OWNER_TELEGRAM_LINK_TTL_MS=Math.max(1000,Math.min(30*60*1000,parseInt(process.env.OWNER_TELEGRAM_LINK_TTL_MS,10)||10*60*1000));
+const OWNER_TELEGRAM_RETRY_BASE_MS=Math.max(100,Math.min(60*60*1000,parseInt(process.env.OWNER_TELEGRAM_RETRY_BASE_MS,10)||30*1000));
+const OWNER_TELEGRAM_MAX_ATTEMPTS=5;
 function telegramConfigured(){
   if(!/^\d{5,20}:[A-Za-z0-9_-]{20,}$/.test(TELEGRAM_BOT_TOKEN))return false;
   if(!/^[A-Za-z][A-Za-z0-9_]{4,63}$/.test(TELEGRAM_BOT_USERNAME))return false;
@@ -153,13 +165,16 @@ function whatsappOtpConfigured(){
 // --- مسار البيانات: يحترم متغيرات البيئة، والافتراضي جنب الملف كما كان ---
 const DB_FILE=process.env.DATA_FILE||process.env.DB_FILE||(process.env.DATA_DIR?path.join(process.env.DATA_DIR,'data.json'):path.join(__dirname,'data.json'));
 const DB_BAK_FILE=DB_FILE+'.bak';
+const BACKUP_DIR=path.join(path.dirname(DB_FILE),'backups');
+const BACKUP_INTERVAL_MS=Math.max(1000,Math.min(7*24*60*60*1000,parseInt(process.env.BACKUP_INTERVAL_MS,10)||60*60*1000));
+const BACKUP_KEEP=Math.max(1,Math.min(100,parseInt(process.env.BACKUP_KEEP,10)||24));
 const CATALOG_SEED_FILE=process.env.CATALOG_SEED_FILE||path.join(__dirname,'catalog.seed.json');
 // النسخة المستضافة على السيرفر نفسه (jo-data.apk جنب هذا الملف أو في public/).
 // آلية الإصدار الثابتة: مع كل نسخة جديدة استبدل jo-data.apk وحدّث الرقمين دول
 // في نفس الـCommit/الرفع؛ بعد نشر Railway تُعلن تلقائيًا من /api/app-version
 // برابط الدومين، وتعرضها لوحة المالك للقراءة فقط من غير حفظ يدوي.
-const HOSTED_APK_VERSION_CODE=78;
-const HOSTED_APK_VERSION_NAME='8.7';
+const HOSTED_APK_VERSION_CODE=83;
+const HOSTED_APK_VERSION_NAME='9.2';
 // تأكيد دفع رسمي مستقبلي: مقفول افتراضيًا، ولا يعمل إلا بتفعيل صريح وسر طويل
 // من متغيرات البيئة. ادعاء العميل أو سكرين شوت لا يمر من هنا أبدًا.
 const PAYMENT_CONFIRMATION_SECRET=String(process.env.PAYMENT_CONFIRMATION_SECRET||'');
@@ -322,6 +337,155 @@ function storageReady(){
   if(storageStatus==='save-error'||storageStatus==='backup-error')return save();
   return true;
 }
+// ---------- النسخ الاحتياطي التلقائي أول بأول ----------
+// نسخة مؤرخة داخل volume البيانات نفسه (مجلد backups جنب data.json):
+// عند تشغيل السيرفر، ثم فحص دوري كل ساعة افتراضيًا، وتُنشأ نسخة جديدة
+// فقط لو البيانات اتغيرت من آخر نسخة. الاحتفاظ بآخر BACKUP_KEEP نسخة
+// (24 افتراضيًا) وحذف الأقدم تلقائيًا. اللقطة تُؤخذ متزامنة من الذاكرة
+// (نفس اتساق save) والكتابة غير متزامنة فلا توقف الطلبات.
+// لا أسرار بيئة داخل النسخة أبدًا: أي قيمة سرية معروفة أو مفتاح باسم
+// token/secret/password يُحذف/يُستبدل، وأكواد الإثبات المؤقتة لا تُنسخ.
+let backupInFlight=null;
+let lastBackupHash='';
+let lastBackupAt=0;
+let lastBackupError='';
+function backupSecretValues(){
+  return [OWNER_TOKEN,ACTIVITY_CALLBACK_SECRET,AYET_API_KEY,WHATSAPP_ACCESS_TOKEN,
+    WHATSAPP_OTP_PEPPER,TELEGRAM_BOT_TOKEN,TELEGRAM_WEBHOOK_SECRET,PAYMENT_CONFIRMATION_SECRET]
+    .filter(v=>typeof v==='string'&&v.length>=8);
+}
+function scrubBackupValue(value,secrets,depth){
+  if((depth||0)>20)return null;
+  if(typeof value==='string'){
+    let out=value;
+    for(const secret of secrets)if(out.includes(secret))out=out.split(secret).join('[redacted]');
+    return out;
+  }
+  if(Array.isArray(value))return value.map(v=>scrubBackupValue(v,secrets,(depth||0)+1));
+  if(isPlainObject(value)){
+    const out={};
+    for(const [k,v] of Object.entries(value)){
+      if(/token|secret|password|passwd|pepper|api[-_]?key|authorization/i.test(k))continue;
+      out[k]=scrubBackupValue(v,secrets,(depth||0)+1);
+    }
+    return out;
+  }
+  return value;
+}
+function backupSnapshot(){
+  const copy=JSON.parse(JSON.stringify(db));
+  copy.presence={};
+  // أكواد الإثبات الفعالة نفسها لا تسافر في ملف النسخة (سر قصير العمر)،
+  // لكن سجل الحدود اليومية والطلبات المعلقة يفضل محفوظًا حتى لا يتصفر
+  // حد الإرسال/الطلبات بعد الاسترجاع. العميل يطلب كودًا جديدًا بعد الاسترجاع.
+  for(const v of Object.values(copy.phoneOtps||{}))if(isPlainObject(v)){delete v.codeHash;delete v.expiresAt;}
+  for(const v of Object.values(copy.phoneVerificationRequests||{}))if(isPlainObject(v)){delete v.code;delete v.expiresAt;}
+  {
+    const clean={};
+    for(const v of Object.values(copy.telegramVerifications||{})){
+      if(!isPlainObject(v)||!v.phone||!v.deviceId)continue;
+      // مفتاح الرابط هاش ومعرفات تيليجرام الخام لا تُنسخ؛ السجل يرجع منتهيًا
+      // بسجل طلباته اليومي فقط، فلا رابط قديم يشتغل بعد الاسترجاع.
+      clean[v.phone+'|'+v.deviceId]={phone:v.phone,deviceId:v.deviceId,
+        requests:Array.isArray(v.requests)?v.requests:[],expired:true};
+    }
+    // شكل السيرفر يتوقع مفاتيح هاش؛ سجل منتهي بمفتاح غير هاش يتشال عند
+    // التحميل، لذلك نحفظه تحت هاش ثابت مشتق من الرقم والجهاز.
+    const rekeyed={};
+    for(const v of Object.values(clean))
+      rekeyed[crypto.createHash('sha256').update('backup-expired:'+v.phone+'|'+v.deviceId).digest('hex')]=v;
+    copy.telegramVerifications=rekeyed;
+  }
+  // أكواد ربط تيليجرام المالك الفعالة سر قصير العمر لا تسافر في النسخة؛
+  // ربط المالك المشفر نفسه (ownerTelegram) يفضل محفوظًا كما هو.
+  copy.ownerTelegramLinkRequests={};
+  const data=scrubBackupValue(copy,backupSecretValues(),0);
+  const dataJson=JSON.stringify(data);
+  const sha256=crypto.createHash('sha256').update(dataJson).digest('hex');
+  return {data,sha256};
+}
+async function listBackups(){
+  let names=[];
+  try{names=await fs.promises.readdir(BACKUP_DIR);}catch(e){if(e.code!=='ENOENT')throw e;}
+  const items=[];
+  for(const name of names){
+    if(!/^jo-data-backup-\d{4}-\d{2}-\d{2}T[\d-]+Z-[0-9a-f]{6}\.json$/.test(name))continue;
+    try{
+      const st=await fs.promises.stat(path.join(BACKUP_DIR,name));
+      if(st.isFile())items.push({fileName:name,sizeBytes:st.size,modifiedAt:st.mtime.toISOString(),mtimeMs:st.mtimeMs});
+    }catch(e){}
+  }
+  items.sort((a,b)=>b.mtimeMs-a.mtimeMs||b.fileName.localeCompare(a.fileName));
+  return items;
+}
+async function pruneBackups(){
+  const items=await listBackups();
+  for(const old of items.slice(BACKUP_KEEP)){
+    try{await fs.promises.unlink(path.join(BACKUP_DIR,old.fileName));}catch(e){}
+  }
+  return listBackups();
+}
+async function createBackup(reason,force){
+  if(backupInFlight)return backupInFlight;
+  backupInFlight=(async()=>{
+    if(storageStatus==='quarantined-corrupt-fresh')
+      throw new Error('backup skipped: storage recovered empty after corruption');
+    const {data,sha256}=backupSnapshot();
+    if(!force&&sha256===lastBackupHash){
+      const existing=await listBackups();
+      if(existing.length)return {created:false,unchanged:true,latest:existing[0],count:existing.length};
+    }
+    const createdAt=new Date().toISOString();
+    const stamp=createdAt.replace(/[:.]/g,'-');
+    const fileName='jo-data-backup-'+stamp+'-'+crypto.randomBytes(3).toString('hex')+'.json';
+    const payload={
+      format:'jo-data-backup',formatVersion:1,app:'JO Data',
+      appVersion:HOSTED_APK_VERSION_NAME,createdAt,reason:String(reason||'auto').slice(0,40),
+      catalogVersion:(data.catalog&&data.catalog.version)||0,
+      sections:Object.keys(data).sort(),
+      counts:Object.fromEntries(Object.entries(data).map(([k,v])=>[k,
+        Array.isArray(v)?v.length:(isPlainObject(v)?Object.keys(v).length:1)])),
+      excluded:['environment secrets (owner/telegram/payment/whatsapp/ayet tokens)',
+        'active verification codes and code hashes (request a new code after restore)',
+        'active owner telegram link codes (generate a new code from the panel after restore)',
+        'live presence (in-memory only)'], 
+      dataSha256:sha256,data
+    };
+    const content=JSON.stringify(payload,null,2);
+    await fs.promises.mkdir(BACKUP_DIR,{recursive:true});
+    const target=path.join(BACKUP_DIR,fileName);
+    const tmp=target+'.tmp-'+process.pid+'-'+crypto.randomBytes(4).toString('hex');
+    try{
+      const fh=await fs.promises.open(tmp,'w');
+      try{await fh.writeFile(content);await fh.sync();}finally{await fh.close();}
+      await fs.promises.rename(tmp,target);
+    }catch(e){try{await fs.promises.unlink(tmp);}catch(_){}throw e;}
+    try{const dh=await fs.promises.open(BACKUP_DIR,'r');try{await dh.sync();}finally{await dh.close();}}catch(e){}
+    lastBackupHash=sha256;lastBackupAt=Date.now();lastBackupError='';
+    const items=await pruneBackups();
+    const latest=items.find(i=>i.fileName===fileName)||items[0]||null;
+    return {created:true,unchanged:false,latest,count:items.length,createdAt,dataSha256:sha256};
+  })();
+  try{return await backupInFlight;}
+  catch(e){
+    lastBackupError=String(e&&e.message||e).slice(0,200);
+    console.error('WARNING: automatic backup failed:',lastBackupError);
+    throw e;
+  }finally{backupInFlight=null;}
+}
+async function backupStatus(){
+  const items=await listBackups();
+  const latest=items[0]||null;
+  return {enabled:true,intervalMs:BACKUP_INTERVAL_MS,keep:BACKUP_KEEP,count:items.length,
+    latest:latest?{fileName:latest.fileName,sizeBytes:latest.sizeBytes,createdAt:latest.modifiedAt}:null,
+    lastBackupAt:lastBackupAt?new Date(lastBackupAt).toISOString():null,
+    lastError:lastBackupError||null,storage:storageStatus};
+}
+function startAutomaticBackups(){
+  const run=reason=>{createBackup(reason,false).catch(()=>{});};
+  const first=setTimeout(()=>run('startup'),250);if(first.unref)first.unref();
+  const timer=setInterval(()=>run('periodic'),BACKUP_INTERVAL_MS);if(timer.unref)timer.unref();
+}
 // الطلب كما يراه العميل: من غير معرّف الجهاز الداخلي، ومن غير كشف هل الرقم مسجل حساب كوينز
 // (طلب كاش سريع من غير تسجيل لا يجب أن يتحول لأداة فحص تسجيل أي رقم).
 function publicOrder(o){
@@ -338,6 +502,9 @@ function publicOrder(o){
   delete copy.giftMessage;
   delete copy.referralCode;
   delete copy.telegramNotified;
+  delete copy.ownerTelegramAlert;
+  delete copy.ownerDecisionVia;
+  delete copy.ownerDecisionAt;
   delete copy.baseAmount;
   delete copy.markupAmount;
   delete copy.autoApprovedAt;
@@ -554,7 +721,7 @@ function emptyCatalog(){
 function freshDb(catalog){
   return {catalog:catalog||emptyCatalog(),accounts:Object.create(null),orders:[],redemptions:[],
     presence:{},activityTransactions:Object.create(null),idempotency:Object.create(null),
-    welcomeGiftDevices:Object.create(null),phoneOtps:Object.create(null),phoneVerificationRequests:Object.create(null),telegramVerifications:Object.create(null),telegramLinks:Object.create(null),telegramBotUsers:Object.create(null),telegramBotCounterStartedAt:0,pendingRegistrations:Object.create(null),paidOrderConfirmations:Object.create(null),paymentConfirmations:Object.create(null),ownerSettings:{autoApprovalEnabled:true},autoApprovalAudit:[],catalogBackup:null,
+    welcomeGiftDevices:Object.create(null),phoneOtps:Object.create(null),phoneVerificationRequests:Object.create(null),telegramVerifications:Object.create(null),telegramLinks:Object.create(null),telegramBotUsers:Object.create(null),telegramBotCounterStartedAt:0,pendingRegistrations:Object.create(null),paidOrderConfirmations:Object.create(null),paymentConfirmations:Object.create(null),ownerSettings:{autoApprovalEnabled:true},autoApprovalAudit:[],catalogBackup:null,ownerTelegram:null,ownerTelegramGeneration:0,ownerTelegramLinkRequests:Object.create(null),
     appUpdate:{latestVersionCode:0,latestVersionName:'',downloadUrl:''}};
 }
 function tryLoadJsonFile(file){
@@ -624,6 +791,9 @@ if(!Number.isFinite(Number(db.telegramBotCounterStartedAt))||Number(db.telegramB
 db.pendingRegistrations=nullProtoMap(db.pendingRegistrations);
 db.paidOrderConfirmations=nullProtoMap(db.paidOrderConfirmations);
 db.paymentConfirmations=nullProtoMap(db.paymentConfirmations);
+if(!isPlainObject(db.ownerTelegram))db.ownerTelegram=null;
+if(!Number.isSafeInteger(Number(db.ownerTelegramGeneration))||Number(db.ownerTelegramGeneration)<0)db.ownerTelegramGeneration=0;
+db.ownerTelegramLinkRequests=nullProtoMap(db.ownerTelegramLinkRequests);
 if(!isPlainObject(db.ownerSettings))db.ownerSettings={autoApprovalEnabled:true};
 if(typeof db.ownerSettings.autoApprovalEnabled!=='boolean')db.ownerSettings.autoApprovalEnabled=true;
 db.autoApprovalAudit=Array.isArray(db.autoApprovalAudit)?db.autoApprovalAudit:[];
@@ -640,8 +810,14 @@ db.appUpdate=normalizeAppUpdate(db.appUpdate);
     a.phone=phone;cleanAccounts[phone]=a;
   }
   db.accounts=cleanAccounts;
-  const cleanList=(list,isRedemption)=>list.filter(o=>{
+  const cleanList=(list,isRedemption)=>{
+    // كود مكرر مخزّن (تلف/استرجاع مدموج) يخلي التتبع والدفع والحالة
+    // غامضين بين طلبين: نحتفظ بالأول ونشيل المكرر بس.
+    const seenIds=new Set();
+    return list.filter(o=>{
     if(!isPlainObject(o)||typeof o.id!=='string'||!o.id||!normalizePhone(o.phone))return false;
+    if(seenIds.has(o.id))return false;
+    seenIds.add(o.id);
     o.phone=normalizePhone(o.phone);
     const allowedStatuses=isRedemption?['pending','approved','done','rejected','cancelled']
       :['pending','confirmed','done','cancelled','rejected'];
@@ -660,7 +836,8 @@ db.appUpdate=normalizeAppUpdate(db.appUpdate);
       if(typeof o.price!=='number'||!Number.isFinite(o.price))o.price=Number(o.price)||0;
     }
     return true;
-  });
+    });
+  };
   db.orders=cleanList(db.orders,false);
   db.redemptions=cleanList(db.redemptions,true);
   for(const field of ['activityTransactions','idempotency','welcomeGiftDevices','phoneOtps','phoneVerificationRequests','pendingRegistrations','paidOrderConfirmations','paymentConfirmations']){
@@ -798,6 +975,38 @@ db.appUpdate=normalizeAppUpdate(db.appUpdate);
     for(const [st,at] of Object.entries(item.telegramNotified))
       if(['pending','confirmed','approved','done','rejected','cancelled'].includes(st)&&Number.isFinite(Number(at)))clean[st]=Number(at);
     if(Object.keys(clean).length)item.telegramNotified=clean;else delete item.telegramNotified;
+  }
+  // ربط تيليجرام المالك: معرفات مشفرة فقط، وأي شكل غريب يتشال فيبقى غير مربوط.
+  if(db.ownerTelegram!==null){
+    const v=db.ownerTelegram;
+    if(!isPlainObject(v)||v.v!==1||typeof v.cipher!=='string'||v.cipher.length<40||v.cipher.length>600)
+      db.ownerTelegram=null;
+    else db.ownerTelegram={v:1,cipher:v.cipher,generation:Math.max(1,Math.floor(Number(v.generation)||1)),
+      linkedAt:Number(v.linkedAt)||Date.now(),updatedAt:Number(v.updatedAt)||Number(v.linkedAt)||Date.now()};
+  }
+  {
+    const now=Date.now();
+    for(const [key,v] of Object.entries(db.ownerTelegramLinkRequests)){
+      if(!/^[a-f0-9]{64}$/.test(key)||!isPlainObject(v)||!(Number(v.expiresAt)>now)){
+        delete db.ownerTelegramLinkRequests[key];continue;}
+      db.ownerTelegramLinkRequests[key]={createdAt:Number(v.createdAt)||now,expiresAt:Number(v.expiresAt),
+        telegramUserId:Number.isSafeInteger(Number(v.telegramUserId))?Number(v.telegramUserId):0,
+        telegramChatId:Number.isSafeInteger(Number(v.telegramChatId))?Number(v.telegramChatId):0};
+    }
+  }
+  for(const o of db.orders){
+    if(o.ownerTelegramAlert!==undefined){
+      const v=o.ownerTelegramAlert;
+      if(!isPlainObject(v))delete o.ownerTelegramAlert;
+      else o.ownerTelegramAlert={
+        attempts:Math.max(0,Math.min(1000,Math.floor(Number(v.attempts)||0))),
+        lastAttemptAt:Number(v.lastAttemptAt)||0,
+        sentAt:Number(v.sentAt)||0,
+        messageId:Number.isSafeInteger(Number(v.messageId))?Number(v.messageId):0,
+        ownerKey:typeof v.ownerKey==='string'&&/^[a-f0-9]{24}$/.test(v.ownerKey)?v.ownerKey:''};
+    }
+    if(o.ownerDecisionVia!==undefined&&!['telegram','panel'].includes(o.ownerDecisionVia))delete o.ownerDecisionVia;
+    if(o.ownerDecisionAt!==undefined&&!Number.isFinite(Date.parse(o.ownerDecisionAt||'')))delete o.ownerDecisionAt;
   }
   // عدّاد مستخدمي بوت تيليجرام: هاش المعرف بس، من غير اسم أو رقم أو
   // معرف خام. العدّ يبدأ من أول تشغيل للميزة لأن تيليجرام ما بيديش
@@ -1062,6 +1271,20 @@ function resetDailyCounters(acc){
   return today;
 }
 Object.values(db.accounts).forEach(ensureAccountFields);
+// كود إحالة أو معرّف نشاط مكرر مخزّن (تلف/استرجاع مدموج) كان هيوجّه
+// كوينز الإحالة أو مكافآت المهام لأول حساب مطابق بدل صاحبها: الأول
+// يفضل زي ما هو، والمكرر ياخد معرّفًا جديدًا فريدًا عند التحميل.
+{
+  const seenRef=new Set(),seenActivity=new Set();
+  for(const a of Object.values(db.accounts)){
+    const refKey=String(a.refCode||'').toUpperCase();
+    if(seenRef.has(refKey))a.refCode=newRefCode();
+    seenRef.add(String(a.refCode||'').toUpperCase());
+    if(seenActivity.has(a.activityId))
+      a.activityId='JOACT-'+crypto.randomBytes(12).toString('hex');
+    seenActivity.add(a.activityId);
+  }
+}
 // ترحيل آمن: إحالة معلقة قديمة من غير حقول المعلقة الجديدة تتحول لمعلقة ظاهرة 3/5 مرة واحدة
 for(const a of Object.values(db.accounts)){
   if(a.referralPending&&a.referredBy&&!a.referralPendingRecorded){
@@ -1365,8 +1588,15 @@ function telegramApiCall(method,bodyObject){
     const request=lib.request(url,{method:'POST',timeout:10000,headers:{
       'Content-Type':'application/json','Content-Length':Buffer.byteLength(payload),
     }},(response)=>{
-      response.resume();
-      response.on('end',()=>resolve(response.statusCode>=200&&response.statusCode<300));
+      const chunks=[];let rawBytes=0;
+      response.on('data',c=>{if(rawBytes<65536){chunks.push(c);rawBytes+=c.length;}});
+      response.on('end',()=>{
+        if(!(response.statusCode>=200&&response.statusCode<300)){resolve(false);return;}
+        // نتيجة تيليجرام (فيها message_id لتنبيه المالك) أو true لو الجسم مش JSON.
+        // التجميع بالبايتات عشان حرف عربي ما ينقسمش بين أجزاء الشبكة.
+        try{const parsed=JSON.parse(Buffer.concat(chunks).toString('utf8'));resolve(parsed&&parsed.ok!==false?(parsed.result||true):false);}
+        catch(e){resolve(true);}
+      });
     });
     request.on('timeout',()=>{request.destroy();resolve(false);});
     request.on('error',()=>resolve(false));
@@ -1474,6 +1704,238 @@ function notifyTelegramNewOrder(order){
   const payer=normalizePhone(order.payerPhone)||normalizePhone(order.accountPhone)||normalizePhone(order.phone);
   return notifyTelegramOrder(order,payer,false);
 }
+
+// ---------- تنبيه تيليجرام الفوري للمالك عند طلب نقدي جديد ----------
+// الربط من لوحة التحكم المسجلة فقط: المالك يولّد كودًا قصير العمر مرة
+// واحدة (هاش فقط في db)، يفتحه في البوت، ويشارك رقمه بالزر الرسمي.
+// مراسلة البوت وحدها لا تجعل أي مستخدم مالكًا أبدًا. معرف المالك ورقمه
+// محفوظان مشفرين AES-256-GCM كروابط العملاء، ولا يظهران خامًا في اللوحة
+// أو أي رد. التنبيه للطلبات النقدية المعلقة فقط (باقة/خدمة/شراء كوينز)،
+// بزرّي «تأكيد الدفع ✅» و«رفض ❌» موقّعين HMAC ومربوطين بالطلب، ولا
+// يعملان إلا من حساب/شات المالك المرتبط نفسه وفي الخاص.
+function ownerTelegramLinkKey(){
+  if(!telegramConfigured())return null;
+  return crypto.createHash('sha256').update('jo-data-owner-telegram-link-v1|'+TELEGRAM_BOT_TOKEN+'|'+TELEGRAM_WEBHOOK_SECRET).digest();
+}
+function encryptOwnerTelegram(userId,chatId,phone){
+  const key=ownerTelegramLinkKey();if(!key)return '';
+  const iv=crypto.randomBytes(12);
+  const cipher=crypto.createCipheriv('aes-256-gcm',key,iv);
+  cipher.setAAD(Buffer.from('jo-data-owner-telegram'));
+  const body=Buffer.concat([cipher.update(JSON.stringify({userId,chatId,phone}),'utf8'),cipher.final()]);
+  return Buffer.concat([iv,cipher.getAuthTag(),body]).toString('base64url');
+}
+function decryptOwnerTelegram(){
+  const key=ownerTelegramLinkKey();
+  if(!key||!isPlainObject(db.ownerTelegram))return null;
+  try{
+    const raw=Buffer.from(String(db.ownerTelegram.cipher||''),'base64url');
+    if(raw.length<45)return null;
+    const decipher=crypto.createDecipheriv('aes-256-gcm',key,raw.subarray(0,12));
+    decipher.setAAD(Buffer.from('jo-data-owner-telegram'));
+    decipher.setAuthTag(raw.subarray(12,28));
+    const data=JSON.parse(Buffer.concat([decipher.update(raw.subarray(28)),decipher.final()]).toString('utf8'));
+    const userId=Number(data.userId),chatId=Number(data.chatId);
+    const phone=normalizePhone(data.phone);
+    if(!Number.isSafeInteger(userId)||userId<=0||!Number.isSafeInteger(chatId)||chatId===0||!phone)return null;
+    return {userId,chatId,phone,generation:Math.max(1,Math.floor(Number(db.ownerTelegram.generation)||1))};
+  }catch(e){return null;}
+}
+function ownerTelegramStatus(){
+  const link=decryptOwnerTelegram();
+  pruneOwnerTelegramLinkRequests(Date.now());
+  const pending=Object.values(db.ownerTelegramLinkRequests)
+    .filter(v=>isPlainObject(v)&&Number(v.expiresAt)>Date.now())
+    .sort((a,b)=>b.expiresAt-a.expiresAt)[0];
+  return {configured:telegramConfigured(),linked:!!link,
+    linkedAt:link&&db.ownerTelegram?new Date(db.ownerTelegram.linkedAt).toISOString():null,
+    phoneMasked:link?link.phone.slice(0,3)+'*****'+link.phone.slice(-2):null,
+    pendingLinkExpiresAt:pending?new Date(pending.expiresAt).toISOString():null};
+}
+function pruneOwnerTelegramLinkRequests(now){
+  for(const [key,v] of Object.entries(db.ownerTelegramLinkRequests))
+    if(!isPlainObject(v)||!(Number(v.expiresAt)>now))delete db.ownerTelegramLinkRequests[key];
+}
+function ownerTelegramActionSignature(action,orderId){
+  const key=crypto.createHash('sha256')
+    .update('jo-data-owner-telegram-action-v1|'+TELEGRAM_BOT_TOKEN+'|'+TELEGRAM_WEBHOOK_SECRET).digest();
+  const generation=isPlainObject(db.ownerTelegram)?Math.max(1,Math.floor(Number(db.ownerTelegram.generation)||1)):Math.max(0,Math.floor(Number(db.ownerTelegramGeneration)||0));
+  return crypto.createHmac('sha256',key).update(action+'|'+orderId+'|'+generation).digest('hex').slice(0,24);
+}
+function ownerTelegramAlertOwnerKey(link){
+  return crypto.createHash('sha256')
+    .update('jo-data-owner-telegram-alert-owner-v1|'+link.userId+'|'+link.chatId+'|'+(link.generation||1))
+    .digest('hex').slice(0,24);
+}
+function ownerTelegramKeyboard(o){
+  return {reply_markup:{inline_keyboard:[[
+    {text:'تأكيد الدفع ✅',callback_data:'own:c:'+o.id+':'+ownerTelegramActionSignature('c',o.id)},
+    {text:'رفض ❌',callback_data:'own:r:'+o.id+':'+ownerTelegramActionSignature('r',o.id)},
+  ]]}};
+}
+function ownerAlertClean(v,max){return String(v||'').replace(/[\r\n\u2028\u2029]+/g,' ').trim().slice(0,max||160);}
+function ownerOrderTypeAr(o){
+  if(o.type==='utility')return 'خدمة — '+ownerAlertClean(o.serviceName||'خدمة',80);
+  if(o.type==='coin-topup')return 'شراء كوينز — '+(o.packCoins||0)+' كوينز';
+  return 'باقة — '+ownerAlertClean(o.carrierName||o.carrier||'باقة',80);
+}
+function ownerTelegramAlertText(o){
+  const lines=['👑 طلب نقدي جديد في JO Data','النوع: '+ownerOrderTypeAr(o),
+    'التفصيل: '+ownerAlertClean(o.bundle||'طلب JO Data',160)];
+  if(o.type==='utility'){
+    lines.push('رقم المشترك/العداد/الخط: '+ownerAlertClean(o.subscriberId||'—',80));
+    lines.push('رقم موبايل العميل: '+o.phone);
+  }else lines.push('الرقم المطلوب شحنه: '+o.phone);
+  if(o.gift){
+    lines.push('دي هدية 🎁'+(o.giftName?' للمهدى إليه: '+ownerAlertClean(o.giftName,80):''));
+    const payer=normalizePhone(o.payerPhone)||normalizePhone(o.accountPhone);
+    if(payer&&payer!==o.phone)lines.push('رقم الدافع (المفروض حوّل): '+payer);
+  }
+  lines.push('المبلغ المطلوب تأكيد وصوله: '+o.price+' جنيه');
+  if(o.paymentMethod){
+    const paymentAr={vodafone_cash:'فودافون كاش',etisalat_cash:'اتصالات كاش',
+      orange_cash:'أورنج كاش',we_pay:'WE Pay',instapay:'إنستاباي',
+      bank_wallet:'محفظة بنكية',any_other:'وسيلة دفع أخرى'};
+    lines.push('طريقة الدفع اللي اختارها العميل: '+(paymentAr[o.paymentMethod]||'وسيلة دفع أخرى'));
+  }
+  lines.push('كود التتبع: '+o.id);
+  if(o.status==='pending')
+    lines.push('الحالة: منتظر تأكيد وصول المبلغ ⏳\n⚠️ ما تدوسش «تأكيد الدفع» غير بعد ما تتأكد إن المبلغ وصلك فعلًا.');
+  else if(o.status==='confirmed')
+    lines.push('الحالة: تم تأكيد الدفع والطلب في قائمة التنفيذ ✅');
+  else if(o.status==='done')
+    lines.push('الحالة: تم تنفيذ الطلب ✅');
+  else if(o.status==='rejected')lines.push('الحالة: تم رفض الطلب ❌');
+  else if(o.status==='cancelled')lines.push('الحالة: تم إلغاء الطلب ❌');
+  else lines.push('الحالة: '+o.status);
+  return lines.join('\n');
+}
+const ownerAlertInFlight=new Map();
+const ownerAlertRetryTimers=new Map();
+function scheduleOwnerAlertRetry(o){
+  if(ownerAlertRetryTimers.has(o.id))return;
+  const alert=isPlainObject(o.ownerTelegramAlert)?o.ownerTelegramAlert:{attempts:0};
+  if(alert.sentAt)return;
+  // محاولات محدودة فعلًا: بعد الحد يقف التلقائي ويبقى زر إعادة الإرسال في اللوحة.
+  if((alert.attempts||0)>=OWNER_TELEGRAM_MAX_ATTEMPTS)return;
+  const delay=Math.min(OWNER_TELEGRAM_RETRY_BASE_MS*Math.pow(2,Math.min(10,Math.max(0,alert.attempts-1))),
+    Math.max(OWNER_TELEGRAM_RETRY_BASE_MS*16,60*60*1000));
+  const timer=setTimeout(()=>{
+    ownerAlertRetryTimers.delete(o.id);
+    const fresh=db.orders.find(x=>x.id===o.id);
+    if(fresh)notifyOwnerTelegramCashOrder(fresh,false).catch(()=>false);
+  },delay);
+  if(timer.unref)timer.unref();
+  ownerAlertRetryTimers.set(o.id,timer);
+}
+// إرسال مرة واحدة ناجحة لكل طلب (علامة sentAt محفوظة). فشل تيليجرام لا
+// يفشل الطلب أبدًا: محاولات محدودة بتراجع، وبعدها زر إعادة إرسال اللوحة.
+function notifyOwnerTelegramCashOrder(o,force){
+  if(!telegramConfigured()||!isPlainObject(o)||o.payWith!=='cash'||o.status!=='pending')
+    return Promise.resolve(false);
+  const existing=ownerAlertInFlight.get(o.id);
+  if(existing)return existing;
+  const run=(async()=>{
+    try{
+      const link=decryptOwnerTelegram();
+      if(!link)return false;
+      if(!isPlainObject(o.ownerTelegramAlert))
+        o.ownerTelegramAlert={attempts:0,lastAttemptAt:0,sentAt:0,messageId:0,ownerKey:''};
+      const ownerKey=ownerTelegramAlertOwnerKey(link);
+      // لو حساب المالك اتغيّر، تنبيه الحساب القديم لا يمنع تنبيه الحساب
+      // الجديد، ومعرف رسالة القديم لا يُستخدم في شات الجديد أبدًا.
+      if(o.ownerTelegramAlert.ownerKey!==ownerKey){
+        o.ownerTelegramAlert={attempts:0,lastAttemptAt:0,sentAt:0,messageId:0,ownerKey};
+      }
+      if(o.ownerTelegramAlert.sentAt&&!force)return false;
+      if(!force&&(o.ownerTelegramAlert.attempts||0)>=OWNER_TELEGRAM_MAX_ATTEMPTS)return false;
+      // إعادة الإرسال اليدوية من اللوحة تبدأ دورة محاولات جديدة.
+      if(force&&(o.ownerTelegramAlert.attempts||0)>=OWNER_TELEGRAM_MAX_ATTEMPTS)
+        o.ownerTelegramAlert.attempts=0;
+      o.ownerTelegramAlert.attempts+=1;
+      o.ownerTelegramAlert.lastAttemptAt=Date.now();
+      try{save();}catch(e){}
+      const result=await telegramSendMessage(link.chatId,ownerTelegramAlertText(o),ownerTelegramKeyboard(o));
+      const messageId=result&&Number.isSafeInteger(Number(result.message_id))?Number(result.message_id):0;
+      // المالك اتغيّر أثناء الإرسال: الرسالة اللي وصلت للقديم ما تتحسبش
+      // تنبيهًا للحالي، ونعيد التنبيه للحساب الحالي فورًا.
+      const currentLink=decryptOwnerTelegram();
+      const currentKey=currentLink?ownerTelegramAlertOwnerKey(currentLink):'';
+      if(currentKey!==ownerKey){
+        o.ownerTelegramAlert={attempts:0,lastAttemptAt:0,sentAt:0,messageId:0,ownerKey:currentKey};
+        try{save();}catch(e){}
+        if(currentLink&&o.status==='pending'){
+          ownerAlertInFlight.delete(o.id);
+          return notifyOwnerTelegramCashOrder(o,false);
+        }
+        return false;
+      }
+      if(result&&messageId){
+        o.ownerTelegramAlert.sentAt=Date.now();
+        o.ownerTelegramAlert.ownerKey=ownerKey;
+        o.ownerTelegramAlert.messageId=messageId;
+        try{save();}catch(e){}
+        if(o.status!=='pending')refreshOwnerAlertMessage(o);
+        return true;
+      }
+      try{save();}catch(e){}
+      scheduleOwnerAlertRetry(o);
+      return false;
+    }catch(e){return false;}
+  })();
+  ownerAlertInFlight.set(o.id,run);
+  run.finally(()=>{if(ownerAlertInFlight.get(o.id)===run)ownerAlertInFlight.delete(o.id);});
+  return run;
+}
+// تحديث رسالة التنبيه بعد أي قرار (تيليجرام/لوحة/بوابة/انتهاء): الحالة
+// الجديدة من غير أزرار لو الطلب ما عادش معلقًا، فلا ضغطة قديمة تشتغل.
+function refreshOwnerAlertMessage(o){
+  try{
+    if(!telegramConfigured()||!isPlainObject(o)||o.payWith!=='cash')return false;
+    const alert=isPlainObject(o.ownerTelegramAlert)?o.ownerTelegramAlert:null;
+    if(!alert||!alert.messageId)return false;
+    const link=decryptOwnerTelegram();
+    if(!link||alert.ownerKey!==ownerTelegramAlertOwnerKey(link))return false;
+    const extra=o.status==='pending'?ownerTelegramKeyboard(o)
+      :{reply_markup:{inline_keyboard:[]}};
+    telegramApiCall('editMessageText',Object.assign(
+      {chat_id:link.chatId,message_id:alert.messageId,text:ownerTelegramAlertText(o)},extra))
+      .catch(()=>false);
+    return true;
+  }catch(e){return false;}
+}
+// عند ربط المالك أو تشغيل السيرفر: تنبيه للطلبات النقدية المعلقة اللي
+// لسه ما اتبعتلهاش تنبيه (أحدث 20)، من غير تكرار للي اتبعت قبل كده.
+let pendingOwnerAlertsScanTimer=null;
+function schedulePendingOwnerAlertsScan(){
+  if(pendingOwnerAlertsScanTimer)return;
+  pendingOwnerAlertsScanTimer=setTimeout(()=>{
+    pendingOwnerAlertsScanTimer=null;
+    try{notifyPendingOwnerAlerts();}catch(e){}
+  },Math.max(1000,OWNER_TELEGRAM_RETRY_BASE_MS));
+  if(pendingOwnerAlertsScanTimer.unref)pendingOwnerAlertsScanTimer.unref();
+}
+function notifyPendingOwnerAlerts(){
+  const link=telegramConfigured()?decryptOwnerTelegram():null;
+  if(!link)return 0;
+  const ownerKey=ownerTelegramAlertOwnerKey(link);
+  // المؤهل للتنبيه التلقائي: معلق نقدي لسه ما اتبعتش للحساب الحالي،
+  // ومحاولاته التلقائية ما خلصتش. اللي خلصت محاولاته يفضل لزر إعادة
+  // الإرسال اليدوي في اللوحة، ولا يحجز مكان غيره في الدفعة ولا يخلي
+  // المسح يعيد نفسه للأبد. الأقدم الأول: المنتظر من زمان قبل الجديد.
+  const eligible=db.orders.filter(o=>{
+    if(o.payWith!=='cash'||o.status!=='pending')return false;
+    const alert=isPlainObject(o.ownerTelegramAlert)?o.ownerTelegramAlert:null;
+    if(alert&&alert.ownerKey===ownerKey&&alert.sentAt)return false;
+    if(alert&&alert.ownerKey===ownerKey&&(alert.attempts||0)>=OWNER_TELEGRAM_MAX_ATTEMPTS)return false;
+    return true;
+  }).sort((x,y)=>String(x.createdAt||'').localeCompare(String(y.createdAt||'')));
+  const pending=eligible.slice(0,20);
+  for(const o of pending)notifyOwnerTelegramCashOrder(o,false).catch(()=>false);
+  // أكتر من دفعة مؤهلة: مسح لاحق يكمل الباقي بدل ما يفضل صامتًا.
+  if(eligible.length>pending.length)schedulePendingOwnerAlertsScan();
+  return pending.length;
+}
 // زرار قائمة الأوامر في شات البوت: العميل يدوس الزرار ويختار الأمر
 // بدل ما يكتبه. بيتنادى مرة واحدة بس عند إقلاع السيرفر، ولو تيليجرام
 // مش مهيأ أو النداء فشل، السيرفر بيكمل عادي وإثبات الرقم والرد على
@@ -1500,13 +1962,13 @@ function setupTelegramMenuButton(){
 const TELEGRAM_DOWNLOAD_URL='https://jo-data-server-production.up.railway.app/download/jo-data.apk';
 const TELEGRAM_SUPPORT_URL='https://wa.me/20'+SUPPORT_WHATSAPP_NUMBER.slice(1);
 const TELEGRAM_FAQ_TEXTS={
-  menu:'أهلًا بيك في JO Data 👑\nأنا أقدر أساعدك في إثبات رقمك والرد على أسئلتك.\nاختار من الأزرار اللي تحت، أو اكتب سؤالك على طول.',
+  menu:'أهلًا بيك في JO Data 👑✨\nانت مش مجرد عميل، انت شريك نجاحنا 🤝\nأنا هنا أساعدك في إثبات رقمك وأجاوب على أسئلتك.\nاختار من الأزرار اللي تحت، أو اكتب سؤالك على طول.',
   download:'📲 تحميل / تحديث\nاختار اللي محتاجه من الأزرار اللي تحت.',
-  bundles:'📦 الباقات والأسعار\nاختار شركتك من الأزرار اللي تحت، وهنقولك تختار باقاتها وأسعارها النهائية من التطبيق ازاي.',
-  bundles_vodafone:'🔴 باقات فودافون\nافتح التطبيق واختار «فودافون»، أو دوّر باسم الباقة اللي عايزها. هتلاقي كل باقة بسعرها النهائي مكتوب بوضوح قبل ما تطلب. الأسعار بتتحدث في التطبيق، فاعتمد على السعر اللي شايفه هناك وقت الطلب.',
-  bundles_etisalat:'🟢 باقات اتصالات\nافتح التطبيق واختار «اتصالات»، أو دوّر باسم الباقة اللي عايزها. هتلاقي كل باقة بسعرها النهائي مكتوب بوضوح قبل ما تطلب. الأسعار بتتحدث في التطبيق، فاعتمد على السعر اللي شايفه هناك وقت الطلب.',
-  bundles_orange:'🟠 باقات أورانج\nافتح التطبيق واختار «أورانج»، أو دوّر باسم الباقة اللي عايزها. هتلاقي كل باقة بسعرها النهائي مكتوب بوضوح قبل ما تطلب. الأسعار بتتحدث في التطبيق، فاعتمد على السعر اللي شايفه هناك وقت الطلب.',
-  bundles_we:'🟣 باقات WE\nافتح التطبيق واختار «WE»، أو دوّر باسم الباقة اللي عايزها. هتلاقي كل باقة بسعرها النهائي مكتوب بوضوح قبل ما تطلب. الأسعار بتتحدث في التطبيق، فاعتمد على السعر اللي شايفه هناك وقت الطلب.',
+  bundles:'📦 الباقات والأسعار\nاختار شركتك من الأزرار اللي تحت، وهنوضحلك تلاقي باقاتها وأسعارها النهائية في التطبيق ازاي. وكروت حكاية ميني والفكة عليها إضافة 2.5 جنيه معلنة، وبتظهر في السعر النهائي قبل ما تطلب، بدون أي مفاجآت 👑',
+  bundles_vodafone:'🔴 باقات فودافون\nافتح التطبيق واختار «فودافون»، أو ابحث باسم الباقة اللي عايزها. هتلاقي كل باقة بسعرها النهائي مكتوب بوضوح قبل ما تطلب. الأسعار بتتحدث في التطبيق، فاعتمد على السعر اللي شايفه هناك وقت الطلب. وكروت حكاية ميني والفكة عليها إضافة 2.5 جنيه معلنة، وبتظهر في السعر النهائي قبل ما تطلب، بدون أي مفاجآت 👑',
+  bundles_etisalat:'🟢 باقات اتصالات\nافتح التطبيق واختار «اتصالات»، أو ابحث باسم الباقة اللي عايزها. هتلاقي كل باقة بسعرها النهائي مكتوب بوضوح قبل ما تطلب. الأسعار بتتحدث في التطبيق، فاعتمد على السعر اللي شايفه هناك وقت الطلب. وكروت حكاية ميني والفكة عليها إضافة 2.5 جنيه معلنة، وبتظهر في السعر النهائي قبل ما تطلب، بدون أي مفاجآت 👑',
+  bundles_orange:'🟠 باقات أورانج\nافتح التطبيق واختار «أورانج»، أو ابحث باسم الباقة اللي عايزها. هتلاقي كل باقة بسعرها النهائي مكتوب بوضوح قبل ما تطلب. الأسعار بتتحدث في التطبيق، فاعتمد على السعر اللي شايفه هناك وقت الطلب. وكروت حكاية ميني والفكة عليها إضافة 2.5 جنيه معلنة، وبتظهر في السعر النهائي قبل ما تطلب، بدون أي مفاجآت 👑',
+  bundles_we:'🟣 باقات WE\nافتح التطبيق واختار «WE»، أو ابحث باسم الباقة اللي عايزها. هتلاقي كل باقة بسعرها النهائي مكتوب بوضوح قبل ما تطلب. الأسعار بتتحدث في التطبيق، فاعتمد على السعر اللي شايفه هناك وقت الطلب. وكروت حكاية ميني والفكة عليها إضافة 2.5 جنيه معلنة، وبتظهر في السعر النهائي قبل ما تطلب، بدون أي مفاجآت 👑',
   order:'🛒 الطلب والدفع\nاختار اللي محتاجه من الأزرار اللي تحت.',
   verify:'✅ إثبات الرقم\nاختار طريقة الإثبات من الأزرار اللي تحت.',
   coins:'🪙 الكوينز والكسب\nاختار اللي محتاجه من الأزرار اللي تحت.',
@@ -1514,16 +1976,19 @@ const TELEGRAM_FAQ_TEXTS={
   tracking:'🔎 تتبع الطلب\nاختار اللي محتاجه من الأزرار اللي تحت.',
   cancel:'🚫 عروض الإلغاء الرسمية\nاختار شركتك من الأزرار اللي تحت.',
   support:'💬 دعم JO Data\nاختار طريقة التواصل من الأزرار اللي تحت.',
+  legal:'📜 الشروط والخصوصية\nاختار اللي عايز تعرفه من الأزرار اللي تحت 👑',
+  legal_terms:'📜 شروط استخدام جو داتا\nهتلاقي شروط الاستخدام كاملة جوه التطبيق في قسم «شروط استخدام جو داتا» 👑 باختصار: طلبك بيتنفذ بعد تأكيد وصول المبلغ، الأسعار النهائية والرسوم واضحة قبل التأكيد، وكروت حكاية ميني والفكة عليها إضافة 2.5 جنيه معلنة، والكوينز ليها قواعدها المعلنة في التطبيق.',
+  legal_privacy:'🔒 سياسة خصوصية جو داتا\nهتلاقي سياسة الخصوصية كاملة جوه التطبيق في قسم «سياسة خصوصية جو داتا» 👑 بياناتك عندنا لتنفيذ طلبك وخدمتك بس، ومش بنبيعها لحد، ومش بنطلب الرقم السري لمحفظتك أبدًا. ولو عايز تطلب حذف بياناتك، كلّم الدعم واتساب على '+SUPPORT_WHATSAPP_NUMBER+'.',
   download_app:'📲 تحميل التطبيق\nحمّل JO Data من الرابط الرسمي ده:\n'+TELEGRAM_DOWNLOAD_URL+'\nنزّل الملف وثبّته، ولو موبايلك سألك عن السماح بالتثبيت وافق من الإعدادات.',
-  download_update:'🔄 تحديث النسخة\nنزّل النسخة الجديدة من نفس الرابط الرسمي:\n'+TELEGRAM_DOWNLOAD_URL+'\nوثبّتها فوق النسخة اللي عندك على طول، وبياناتك وحسابك هيفضلوا زي ما هما. متسمحش التطبيق القديم قبل التحديث.',
+  download_update:'🔄 تحديث النسخة\nنزّل النسخة الجديدة من نفس الرابط الرسمي:\n'+TELEGRAM_DOWNLOAD_URL+'\nوثبّتها فوق النسخة اللي عندك على طول، وبياناتك وحسابك هيفضلوا زي ما هما. ما تمسحش التطبيق القديم قبل التحديث.',
   download_install:'🛠️ مشكلة في التثبيت\nاتأكد إن عندك مساحة فاضية على الموبايل، ونزّل الملف من الرابط الرسمي تاني. لو الموبايل منع التثبيت، اسمح بالتثبيت من المتصفح اللي نزّلت منه من إعدادات الموبايل. ولو لسه في مشكلة، كلّم الدعم واتساب على '+SUPPORT_WHATSAPP_NUMBER+' وابعت صورة رسالة الخطأ.',
   order_how:'🛒 طريقة الطلب\n1) افتح التطبيق واختار الشركة والباقة أو الخدمة.\n2) اكتب الرقم اللي هيتشحن صح.\n3) اختار طريقة الدفع وحوّل المبلغ زي ما التطبيق موضّح.\n4) احتفظ بكود تتبع الطلب. طلبك بيتراجع وبيتنفذ بعد تأكيد وصول التحويل.',
-  order_pay:'💳 طرق الدفع\nادفع بالطريقة اللي التطبيق موضّحها وقت الطلب، وحوّل المبلغ بالظبط زي ما هو مكتوب. في طلبات الخدمات والفواتير، رسوم خدمة JO Data نص جنيه (0.5 جنيه)، وبتظهر في تفصيل الإجمالي قبل تأكيد الطلب: مبلغ الخدمة أو الفاتورة + 0.5 = الإجمالي. مثال: فاتورة 19.5 جنيه إجماليها 20 جنيه. الرسوم واضحة قدامك قبل التأكيد، بدون أي مفاجآت 👑 احتفظ بإثبات التحويل وكود تتبع الطلب. متبعتش الرقم السري لمحفظتك لأي حد أبدًا، إحنا مش بنطلبه.',
+  order_pay:'💳 طرق الدفع\nادفع بالطريقة اللي التطبيق موضّحها وقت الطلب، وحوّل المبلغ بالظبط زي ما هو مكتوب. في طلبات الخدمات والفواتير، رسوم خدمة JO Data نص جنيه (0.5 جنيه)، وبتظهر في تفصيل الإجمالي قبل تأكيد الطلب: مبلغ الخدمة أو الفاتورة + 0.5 = الإجمالي. مثال: فاتورة 19.5 جنيه إجماليها 20 جنيه. الرسوم واضحة قدامك قبل التأكيد، بدون أي مفاجآت 👑 وكروت حكاية ميني والفكة عليها إضافة 2.5 جنيه معلنة، وبتظهر في السعر النهائي قبل ما تطلب. احتفظ بإثبات التحويل وكود تتبع الطلب. متبعتش الرقم السري لمحفظتك لأي حد أبدًا، إحنا مش بنطلبه.',
   order_gift:'🎁 إهداء باقة\nمن التطبيق اختار الباقة، ودوس إهداء، واكتب رقم اللي هتهديه واسمه ورسالتك. الباقة هتتشحن على رقمه هو بعد تأكيد الدفع، وتقدر تتابع الطلب من حسابك.',
   verify_telegram:'✅ إثبات الرقم من تيليجرام\nافتح التطبيق وروح قسم «اكسب» ودوس «أكّد رقمي من تيليجرام»، وبعدين شارك رقمك من الزر الرسمي هنا في البوت. لازم تيليجرام يكون على نفس رقم حسابك الأساسي، والإثبات بيتم تلقائيًا.',
   verify_whatsapp:'✅ إثبات الرقم من واتساب\nافتح التطبيق وروح قسم «اكسب» وجهّز رسالة إثبات الرقم، وابعتها من واتسابك برقم حسابك نفسه إلى واتساب أعمال JO Data على '+FREE_WHATSAPP_VERIFICATION_NUMBER+'. الكود صالح 30 دقيقة، والرقم بيتأكد بعد مراجعة الرسالة والموافقة عليها، فاستنى شوية وارجع حدّث حالتك في التطبيق.',
   verify_problem:'⚠️ الرقم مختلف / مشكلة إثبات\nلازم رقم تيليجرام أو واتساب يكون هو رقم حسابك الأساسي نفسه، وكل جهاز ليه رقم أساسي واحد. لو شاركت رقم مختلف أو الرابط انتهى، ارجع للتطبيق ودوس زر الإثبات تاني عشان يوصلك رابط جديد. ولو لسه المشكلة موجودة، كلّم الدعم واتساب على '+SUPPORT_WHATSAPP_NUMBER+'.',
-  coins_earn:'🪙 اكسب كوينز\n20 كوينز = 1 جنيه، وتقدر تكسب لحد 100 كوينز في اليوم من كل الطرق مع بعض. الهدايا موجودة في قسم «اكسب»، والمهام والإعلانات هتظهر هناك لما تتفتح.',
+  coins_earn:'🪙 اكسب كوينز\n20 كوينز = 1 جنيه، وتقدر تكسب لحد 100 كوينز في اليوم من كل الطرق مع بعض. هتلاقي الهدية الترحيبية وهدية اليوم وعجلة الحظ ودعوة الأصدقاء في قسم «اكسب»، والمهام والإعلانات هتظهر هناك لما تتفتح 👑',
   coins_redeem:'💰 استبدل الكوينز\nالاستبدال بيبدأ من 100 كوينز من الكوينز اللي كسبتها، من قسم «اكسب» في التطبيق. الكوينز اللي اشتريتها بتتصرف على الباقات جوه التطبيق بس. ولازم رقمك يكون مؤكد قبل الاستبدال.',
   coins_gift:'🎁 اهدي بالكوينز\nاختار الباقة من التطبيق وادفع بالكوينز، أو اهدي باقة لحد بتحبه من كوينزك بكتابة رقمه واسمه. لو الطلب اترفض، الكوينز بترجع لحسابك زي ما هي.',
   coins_referral:'👥 دعوة صديق\nهتلاقي رابط الدعوة بتاعك في قسم «اكسب». ابعته لصحابك، وكوينز الدعوة بتظهر معلقة وبتتفتح بعد ما صاحبك يأكد رقمه ويكمل نشاط مؤكد أو أول طلب مدفوع، في حدود حد الكسب اليومي.',
@@ -1539,7 +2004,7 @@ const TELEGRAM_FAQ_TEXTS={
   cancel_orange:'🚫 إلغاء أورانج\nالكود الرسمي لإدارة باقتك وعروض الإلغاء في أورانج: #0#\nالعرض حسب خطك وباقتك ومش مضمون لكل الخطوط. ومتديش أي كود أو رقم سري لحد بيكلمك على إنه من الشركة.',
   cancel_we:'🚫 إلغاء WE\nالكود الرسمي لإدارة باقتك وعروض الإلغاء في WE: *999#\nالعرض حسب خطك وباقتك ومش مضمون لكل الخطوط. ومتديش أي كود أو رقم سري لحد بيكلمك على إنه من الشركة.',
   support_whatsapp:'💬 الدعم واتساب\nكلّمنا واتساب على '+SUPPORT_WHATSAPP_NUMBER+'\n'+TELEGRAM_SUPPORT_URL+'\nابعت سؤالك أو كود تتبع الطلب، ومتشاركش الرقم السري لمحفظتك مع أي حد.',
-  support_telegram:'💬 دعم تيليجرام\nإنت بتكلمنا هنا على البوت 👑 اختار من القائمة الرئيسية اللي تحت، أو اكتب سؤالك بكلمات بسيطة وهنرد عليك. ولو محتاج حد يساعدك بنفسه، الدعم واتساب على '+SUPPORT_WHATSAPP_NUMBER+'.',
+  support_telegram:'💬 دعم تيليجرام\nإنت بتكلمنا هنا على البوت 👑 اختار من القائمة الرئيسية اللي تحت، أو اكتب سؤالك بكلمات بسيطة وهيرد عليك البوت. ولو محتاج حد يساعدك بنفسه، الدعم واتساب على '+SUPPORT_WHATSAPP_NUMBER+'.',
   unknown:'معلش، مفهمتش سؤالك بالظبط 🙏\nاختار من الأزرار اللي تحت، أو اكتب سؤالك بكلمات بسيطة. ولو محتاج حد يساعدك، الدعم واتساب على '+SUPPORT_WHATSAPP_NUMBER+'.',
   nontext:'وصلتني رسالتك 👑\nأنا أقدر أرد على الأسئلة المكتوبة. اكتب سؤالك، أو اختار من الأزرار اللي تحت.',
   busy:'رسايلك كتير ورا بعض 🙏 استنى دقيقة وجرّب تاني، أو كلّم الدعم واتساب على '+SUPPORT_WHATSAPP_NUMBER+'.'
@@ -1550,7 +2015,8 @@ function telegramFaqKeyboard(){
     [{text:'🛒 الطلب والدفع',callback_data:'faq:order'},{text:'✅ إثبات الرقم',callback_data:'faq:verify'}],
     [{text:'🪙 الكوينز والكسب',callback_data:'faq:coins'},{text:'🧾 خدمات وفواتير',callback_data:'faq:services'}],
     [{text:'🔎 تتبع الطلب',callback_data:'faq:tracking'},{text:'🚫 عروض الإلغاء',callback_data:'faq:cancel'}],
-    [{text:'💬 الدعم',callback_data:'faq:support'},{text:'🏠 القائمة الرئيسية',callback_data:'faq:menu'}],
+    [{text:'💬 الدعم',callback_data:'faq:support'},{text:'📜 الشروط والخصوصية',callback_data:'faq:legal'}],
+    [{text:'🏠 القائمة الرئيسية',callback_data:'faq:menu'}],
   ]}};
 }
 // كل زرار رئيسي بيفتح اختيارات فرعية واضحة قبل الرد النصي، وكل رد
@@ -1565,6 +2031,7 @@ const TELEGRAM_FAQ_SUBMENUS={
   tracking:[['🔎 حالة الطلب','tracking_status'],['🧾 كود التتبع','tracking_code'],['⏳ الطلب اتأخر','tracking_late']],
   cancel:[['🔴 فودافون','cancel_vodafone'],['🟢 اتصالات','cancel_etisalat'],['🟠 أورانج','cancel_orange'],['🟣 WE','cancel_we']],
   support:[['💬 واتساب','support_whatsapp'],['✈️ تيليجرام / القائمة','support_telegram']],
+  legal:[['📜 شروط استخدام جو داتا','legal_terms'],['🔒 سياسة خصوصية جو داتا','legal_privacy']],
 };
 const TELEGRAM_FAQ_PARENT={};
 for(const [parent,items] of Object.entries(TELEGRAM_FAQ_SUBMENUS))
@@ -1606,6 +2073,15 @@ function telegramFaqTopic(rawText){
     if(has('اتصالات','etisalat'))return 'etisalat';
     return '';
   };
+  // الشروط والخصوصية: كلمة «شروط» لوحدها تروح للشروط، ولو الاتنين
+  // مذكورين مع بعض يفتح قسم الشروط والخصوصية نفسه بزراريه.
+  const wantsPrivacy=has('حذف بياناتي','احذف بياناتي','حذف حسابي','احذف حسابي','امسح حسابي','مسح حسابي','حذف الحساب','حذف حساب','احذف حساب','حذف بيانات','احذف بيانات','امسح بيانات','مسح بيانات','خصوصيه','خصوصيتي','بياناتي','privacy','delete my data','delete my account','delete account','remove my data');
+  // «مشروط» (العرض مشروط بشراء) مش سؤال عن الشروط، فالكلمة لازم تبدأ
+  // بنفسها أو بـ«ال/ب/و» قبلها، مش جزء من كلمة تانية.
+  const wantsTerms=/(^| )(وال|ال|بال|لل|ب|و|ل)?شروط/.test(t)||has('terms','احكام الاستخدام');
+  if(wantsPrivacy&&wantsTerms)return 'legal';
+  if(wantsPrivacy)return 'legal_privacy';
+  if(wantsTerms)return 'legal_terms';
   // تتبع الطلب وفروعه
   if(has('اتاخر','تاخير','لسه موصلش','موصلش','متاخر','order is late','my order is late')||/\b(late|delayed)\b/.test(t))return 'tracking_late';
   if(has('كود التتبع','كود تتبع','رقم التتبع'))return 'tracking_code';
@@ -1677,6 +2153,11 @@ function telegramFaqRateLimited(chatId,fromId){
   hits.push(now);
   if(telegramFaqHits.size>5000){
     for(const [k,v] of telegramFaqHits)if(!v.length||now-v[v.length-1]>=60*1000)telegramFaqHits.delete(k);
+    // سقف صلب للذاكرة ضد مستخدمين مميزين بلا نهاية داخل الدقيقة.
+    for(const k of telegramFaqHits.keys()){
+      if(telegramFaqHits.size<=5000)break;
+      if(k!==key)telegramFaqHits.delete(k);
+    }
   }
   telegramFaqHits.set(key,hits);
   if(hits.length<=15)return 0;
@@ -1975,6 +2456,13 @@ function rateLimitedKey(key,limit,windowMs){
     rateBucketsLastSweep=now;
     for(const [k,v] of rateBuckets)if(now-v.start>=v.windowMs)rateBuckets.delete(k);
   }
+  // سقف صلب للذاكرة: مفاتيح مميزة بلا نهاية (أرقام/أكواد/IPs مزورة)
+  // لا تكبّر الخريطة للأبد؛ نشيل الأقدم ونحمي مفتاح الطلب الحالي.
+  if(rateBuckets.size>10000)
+    for(const k of rateBuckets.keys()){
+      if(rateBuckets.size<=10000)break;
+      if(k!==key)rateBuckets.delete(k);
+    }
   return b.count>limit;
 }
 function rateLimited(req,key,limit,windowMs){
@@ -2189,6 +2677,93 @@ function creditCoinTopupOnce(o){
   acc.coins+=o.packCoins;acc.purchasedCoins=(acc.purchasedCoins||0)+o.packCoins;
   o.coinTopupCredited=true;o.coinTopupCreditedCoins=o.packCoins;
   o.coinTopupCreditedAt=new Date().toISOString();return true;
+}
+
+// تغيير حالة طلب واحد بمصدر واحد للحقيقة: لوحة التحكم وزرّا تيليجرام
+// المالك بيعدّوا من هنا، فالتأكيد/الرفض مرة واحدة وبنفس معالجة الكوينز
+// (إضافة شراء الكوينز مرة واحدة، ورد المحجوز مرة واحدة، وعلم الإحالة).
+// متزامنة بالكامل: الفحص والتغيير بلا await بينهما، فالضغط المكرر أو
+// المتزامن يكسبه طرف واحد بس والتاني يلاقي الحالة اتغيرت.
+function expireStalePendingCashOrder(o){
+  if(!isPlainObject(o)||o.status!=='pending'||o.payWith!=='cash'||o.paymentConfirmedAt)return false;
+  if(!(Date.parse(o.createdAt||'')<Date.now()-72*60*60*1000))return false;
+  o.status='cancelled';o.expiredAt=new Date().toISOString();o.updatedAt=o.expiredAt;
+  save();notifyTelegramNewOrder(o);refreshOwnerAlertMessage(o);notifyPendingOwnerAlerts();
+  return true;
+}
+function applyOrderStatus(o,next,via){
+  const was=o.status;
+  if(!['pending','confirmed','done','cancelled','rejected'].includes(next))
+    return {ok:false,status:400,error:'invalid status'};
+  const allowed={pending:['pending','confirmed','done','cancelled','rejected'],
+    confirmed:['confirmed','done','cancelled'],
+    done:['done'],cancelled:['cancelled'],rejected:['rejected']};
+  if(!(allowed[was]||[]).includes(next))
+    return {ok:false,status:409,error:'invalid status transition',code:'invalid_status_transition',currentStatus:was};
+  const isCoinTopup=o.type==='coin-topup';
+  if(isCoinTopup&&!validCoinTopupOrder(o))
+    return {ok:false,status:409,error:'طلب شحن الكوينز ده بياناته غير صالحة',code:'coin_topup_invalid_order'};
+  const topupAccount=isCoinTopup?findAccount(o.phone):null;
+  if(isCoinTopup&&(next==='confirmed'||next==='done')&&!o.coinTopupCredited&&!o.coinTopupReversed&&!topupAccount)
+    return {ok:false,status:409,error:'حساب شحن الكوينز مش موجود، التأكيد اتوقف',code:'coin_topup_account_not_found'};
+  if(isCoinTopup&&next==='cancelled'&&was==='confirmed'&&o.coinTopupCredited&&!o.coinTopupReversed){
+    if(!topupAccount)
+      return {ok:false,status:409,error:'حساب شحن الكوينز مش موجود، الإلغاء اتوقف',code:'coin_topup_account_not_found'};
+    ensureAccountFields(topupAccount);
+    if(topupAccount.coins<o.packCoins)
+      return {ok:false,status:409,error:'مش قادر تلغي شحن الكوينز المؤكد لأن الكوينز اتصرفت والرصيد الحالي '+topupAccount.coins+' أقل من '+o.packCoins,
+        code:'coin_topup_already_spent',balance:topupAccount.coins,packCoins:o.packCoins};
+  }
+  o.status=next;o.updatedAt=new Date().toISOString();
+  if(was!==next&&(via==='telegram'||via==='panel')){
+    o.ownerDecisionVia=via;o.ownerDecisionAt=o.updatedAt;
+  }
+  if(isCoinTopup&&(next==='confirmed'||next==='done')&&!o.coinTopupCredited&&!o.coinTopupReversed){
+    ensureAccountFields(topupAccount);
+    topupAccount.coins+=o.packCoins;topupAccount.purchasedCoins=(topupAccount.purchasedCoins||0)+o.packCoins;
+    o.coinTopupCredited=true;
+    o.coinTopupCreditedCoins=o.packCoins;
+    o.coinTopupCreditedAt=new Date().toISOString();
+  }
+  if(isCoinTopup&&next==='cancelled'&&was==='confirmed'&&o.coinTopupCredited&&!o.coinTopupReversed){
+    ensureAccountFields(topupAccount);
+    const fromPurchased=Math.min(topupAccount.purchasedCoins||0,o.packCoins);
+    topupAccount.purchasedCoins-=fromPurchased;
+    topupAccount.earnedCoins=Math.max(0,(topupAccount.earnedCoins||0)-(o.packCoins-fromPurchased));
+    topupAccount.coins-=o.packCoins;
+    o.coinTopupReversed=true;
+    o.coinTopupReversedAt=new Date().toISOString();
+  }
+  if((next==='cancelled'||next==='rejected')&&o.coinsHeld>0&&!o.coinsRefunded){
+    const acc=findAccount(normalizePhone(o.payerPhone)||normalizePhone(o.accountPhone)||o.phone);
+    if(acc){ensureAccountFields(acc);
+      const rp=Math.max(0,Math.min(o.coinsHeld,Math.floor(Number(o.coinsHeldPurchased)||0)));
+      acc.coins+=rp;acc.purchasedCoins=(acc.purchasedCoins||0)+rp;
+      refundEarnedCoins(acc,o.coinsHeld-rp);}
+    o.coinsRefunded=true;
+  }
+  if((o.status==='confirmed'||o.status==='done')&&qualifyingPaidOrder(o,normalizePhone(o.phone))){
+    refreshPaidOrderFlagForPhone(o.phone);
+    const acc=findAccount(o.phone);
+    if(acc){ensureAccountFields(acc);tryUnlockReferral(acc);}
+  }
+  if(next==='cancelled'&&was==='confirmed'){
+    const acc=findAccount(o.phone);
+    if(acc)ensureAccountFields(acc);
+    refreshPaidOrderFlagForPhone(o.phone);
+  }
+  return {ok:true,was};
+}
+function ownerOrderOut(o){
+  const c=Object.assign({},o);
+  delete c.deviceId;delete c.ipHash;delete c.telegramNotified;delete c.paymentEventId;
+  const alert=isPlainObject(o.ownerTelegramAlert)?o.ownerTelegramAlert:null;
+  delete c.ownerTelegramAlert;
+  const currentOwnerLink=decryptOwnerTelegram();
+  c.ownerTelegramAlertSent=!!(alert&&alert.sentAt&&currentOwnerLink&&
+    alert.ownerKey===ownerTelegramAlertOwnerKey(currentOwnerLink));
+  c.ownerTelegramAlertAttempts=alert?alert.attempts||0:0;
+  return c;
 }
 function autoApproveOrder(o,reason,source){
   if(!autoApprovalEnabled()||!isPlainObject(o)||o.status!=='pending')return false;
@@ -2549,6 +3124,118 @@ const server=http.createServer(async(req,res)=>{
         paymentConfirmationConfigured:PAYMENT_CONFIRMATION_ENABLED,
         audit:(db.autoApprovalAudit||[]).slice(-50).reverse()}});
     }
+    // النسخ الاحتياطي: حالة وإنشاء وتنزيل للمالك فقط. لا مسار عام يعرض
+    // بيانات العملاء، والملف نفسه بلا أي سر من متغيرات البيئة.
+    if(p==='/api/owner/backup-status'&&req.method==='GET'){
+      if(!(await requireOwner(req,res)))return;
+      try{return send(req,res,200,{backup:await backupStatus()});}
+      catch(e){return send(req,res,503,{error:'تعذر قراءة حالة النسخ الاحتياطي',code:'backup_status_failed'});}
+    }
+    if(p==='/api/owner/backup'&&req.method==='POST'){
+      if(rateLimited(req,'owner-backup-create',30,60*1000))
+        return send(req,res,429,{error:'too many requests'});
+      if(!(await requireOwner(req,res)))return;
+      await body(req);
+      try{
+        const result=await createBackup('manual',true);
+        return send(req,res,200,{ok:true,backup:await backupStatus(),created:result.created});
+      }catch(e){return send(req,res,503,{error:'تعذر إنشاء النسخة الاحتياطية دلوقتي',code:'backup_create_failed'});}
+    }
+    if(p==='/api/owner/backup/download'&&req.method==='GET'){
+      if(rateLimited(req,'owner-backup-download',30,60*1000))
+        return send(req,res,429,{error:'too many requests'});
+      if(!(await requireOwner(req,res)))return;
+      try{
+        // أحدث نسخة فعلًا: لو البيانات اتغيرت من آخر نسخة نعمل واحدة جديدة الأول.
+        await createBackup('download',false);
+        const items=await listBackups();
+        const latest=items[0];
+        if(!latest)return send(req,res,404,{error:'لا توجد نسخة احتياطية بعد',code:'backup_not_found'});
+        const file=path.join(BACKUP_DIR,latest.fileName);
+        const headers=Object.assign({
+          'Content-Type':'application/json; charset=utf-8',
+          'Content-Disposition':'attachment; filename="'+latest.fileName+'"',
+          'Content-Length':latest.sizeBytes,
+          'Cache-Control':'no-store'},securityHeaders(req),{'Cache-Control':'no-store'});
+        res.writeHead(200,headers);
+        const stream=fs.createReadStream(file);
+        stream.on('error',()=>{try{res.destroy();}catch(e){}});
+        return stream.pipe(res);
+      }catch(e){
+        if(!res.headersSent)return send(req,res,503,{error:'تعذر تنزيل النسخة الاحتياطية دلوقتي',code:'backup_download_failed'});
+        try{res.destroy();}catch(_){}
+        return;
+      }
+    }
+
+    // تنبيه تيليجرام المالك: حالة/ربط/فك/اختبار/إعادة إرسال — للمالك
+    // المسجل في اللوحة فقط. الربط بكود قصير العمر مرة واحدة يفتحه المالك
+    // في البوت ويشارك رقمه بالزر الرسمي؛ لا توكن ولا كلمة سر في الشات.
+    if(p==='/api/owner/telegram'&&req.method==='GET'){
+      if(!(await requireOwner(req,res)))return;
+      return send(req,res,200,{ownerTelegram:ownerTelegramStatus()});
+    }
+    if(p==='/api/owner/telegram/link-request'&&req.method==='POST'){
+      if(rateLimited(req,'owner-telegram-link',30,60*1000))
+        return send(req,res,429,{error:'too many requests'});
+      if(!(await requireOwner(req,res)))return;
+      await body(req);
+      if(!telegramConfigured())
+        return send(req,res,503,{error:'بوت تيليجرام لسه مش مهيأ في متغيرات السيرفر، فربط تنبيهات المالك مقفول دلوقتي',code:'telegram_not_configured'});
+      const now=Date.now();
+      pruneOwnerTelegramLinkRequests(now);
+      // كود جديد يلغي أي كود ربط مالك قديم: رابط واحد شغال بس.
+      db.ownerTelegramLinkRequests=Object.create(null);
+      const token='own_'+crypto.randomBytes(24).toString('base64url');
+      db.ownerTelegramLinkRequests[telegramTokenHash(token)]={createdAt:now,
+        expiresAt:now+OWNER_TELEGRAM_LINK_TTL_MS,telegramUserId:0,telegramChatId:0};
+      save();
+      return send(req,res,200,{ok:true,
+        telegramUrl:'https://t.me/'+TELEGRAM_BOT_USERNAME+'?start='+token,
+        expiresAt:new Date(now+OWNER_TELEGRAM_LINK_TTL_MS).toISOString(),
+        expiresInSeconds:Math.floor(OWNER_TELEGRAM_LINK_TTL_MS/1000),
+        ownerTelegram:ownerTelegramStatus()});
+    }
+    if(p==='/api/owner/telegram/unlink'&&req.method==='POST'){
+      if(rateLimited(req,'owner-telegram-unlink',30,60*1000))
+        return send(req,res,429,{error:'too many requests'});
+      if(!(await requireOwner(req,res)))return;
+      await body(req);
+      db.ownerTelegram=null;
+      db.ownerTelegramGeneration=(Number(db.ownerTelegramGeneration)||0)+1;
+      db.ownerTelegramLinkRequests=Object.create(null);
+      save();
+      return send(req,res,200,{ok:true,ownerTelegram:ownerTelegramStatus()});
+    }
+    if(p==='/api/owner/telegram/test'&&req.method==='POST'){
+      if(rateLimited(req,'owner-telegram-test',30,60*1000))
+        return send(req,res,429,{error:'too many requests'});
+      if(!(await requireOwner(req,res)))return;
+      await body(req);
+      const link=decryptOwnerTelegram();
+      if(!telegramConfigured()||!link)
+        return send(req,res,409,{error:'حساب تيليجرام المالك لسه مش مربوط، اربطه من اللوحة الأول',code:'owner_telegram_not_linked'});
+      const sent=await telegramSendMessage(link.chatId,
+        '👑 تنبيه تجريبي من JO Data\nربط تيليجرام المالك شغال ✅\nأي طلب نقدي جديد هيوصلك هنا فورًا بزرّي «تأكيد الدفع ✅» و«رفض ❌».\n⚠️ ما تأكدش أي دفع غير بعد ما تتأكد إن المبلغ وصلك فعلًا.');
+      if(!sent)return send(req,res,502,{error:'تعذر إرسال التنبيه التجريبي لتيليجرام دلوقتي، جرّب تاني',code:'owner_telegram_test_failed'});
+      return send(req,res,200,{ok:true,sent:true,ownerTelegram:ownerTelegramStatus()});
+    }
+    if(p==='/api/owner/telegram/resend'&&req.method==='POST'){
+      if(rateLimited(req,'owner-telegram-resend',60,60*1000))
+        return send(req,res,429,{error:'too many requests'});
+      if(!(await requireOwner(req,res)))return;
+      const b=await body(req);
+      const orderId=typeof b.orderId==='string'?b.orderId.trim():'';
+      const o=db.orders.find(x=>x.id===orderId);
+      if(!o)return send(req,res,404,{error:'الطلب مش موجود',code:'order_not_found'});
+      if(o.payWith!=='cash'||o.status!=='pending')
+        return send(req,res,409,{error:'تنبيه المالك للطلبات النقدية المعلقة بس، والطلب ده مش معلق نقدي',code:'owner_telegram_not_pending_cash',status:o.status});
+      if(!telegramConfigured()||!decryptOwnerTelegram())
+        return send(req,res,409,{error:'حساب تيليجرام المالك لسه مش مربوط، اربطه من اللوحة الأول',code:'owner_telegram_not_linked'});
+      const sent=await notifyOwnerTelegramCashOrder(o,true);
+      if(!sent)return send(req,res,502,{error:'تعذر إرسال التنبيه لتيليجرام دلوقتي، الطلب زي ما هو وتقدر تعيد المحاولة',code:'owner_telegram_send_failed'});
+      return send(req,res,200,{ok:true,sent:true,order:ownerOrderOut(o)});
+    }
     // تأكيد دفع رسمي مستقبلي من بوابة دفع فقط. مقفول افتراضيًا؛ التوقيع
     // HMAC-SHA256 على الجسم الخام، والمبلغ والعملة والطلب لازم يطابقوا بالضبط.
     if(p==='/api/payment-confirmations'&&req.method==='POST'){
@@ -2600,7 +3287,7 @@ const server=http.createServer(async(req,res)=>{
       const autoApproved=autoApproveOrder(o,'official_payment_confirmed','payment_gateway');
       db.paymentConfirmations[eventId]={eventId,orderId,amountPiasters,currency:'EGP',provider,
         confirmedAt,autoApproved};
-      save();notifyTelegramNewOrder(o);
+      save();notifyTelegramNewOrder(o);refreshOwnerAlertMessage(o);
       return send(req,res,200,{ok:true,duplicate:false,orderId,status:o.status,autoApproved});
     }
     // الكتالوج: باقات + عروض + أكواد — قابل للتحديث من لوحة المالك مع نسخة احتياطية وإمكانية رجوع
@@ -2942,10 +3629,61 @@ const server=http.createServer(async(req,res)=>{
           {callback_query_id:cbId,text:String(text||'').slice(0,200)}):Promise.resolve(false);
         if(!cbId||!cbFromId||!cbChatId||cbFrom.is_bot===true)return send(req,res,200,{ok:true});
         recordTelegramBotUser(cbFromId,now);
+        // زرّا تأكيد/رفض المالك: توقيع HMAC على الإجراء والطلب، ولا يعملان
+        // إلا من حساب/شات المالك المرتبط نفسه وفي الخاص، ولأحدث رسالة
+        // تنبيه بس. القرار والتغيير متزامنان بلا await بين الفحص والتغيير،
+        // فالضغط المكرر/المتزامن لا يؤكد ولا يرفض ولا يضيف كوينز مرتين.
+        const ownMatch=typeof callback.data==='string'?
+          callback.data.match(/^own:(c|r):([A-Za-z0-9-]{3,64}):([a-f0-9]{24})$/):null;
+        if(ownMatch){
+          const action=ownMatch[1],orderId=ownMatch[2];
+          const expectedSig=ownerTelegramActionSignature(action,orderId);
+          const sigOk=crypto.timingSafeEqual(Buffer.from(ownMatch[3]),Buffer.from(expectedSig));
+          const ownerLink=decryptOwnerTelegram();
+          const isOwner=!!ownerLink&&ownerLink.userId===cbFromId&&ownerLink.chatId===cbChatId&&cbChatType==='private';
+          if(!sigOk||!isOwner){
+            await answerCallback('الزرار ده للمالك بس 👑');
+            return send(req,res,200,{ok:true});
+          }
+          const o=db.orders.find(x=>x.id===orderId);
+          if(!o||o.payWith!=='cash'){
+            await answerCallback('الطلب ده مش موجود أو مش طلب نقدي.');
+            return send(req,res,200,{ok:true});
+          }
+          const alert=isPlainObject(o.ownerTelegramAlert)?o.ownerTelegramAlert:null;
+          const cbMessageId=cbMessage&&Number.isSafeInteger(Number(cbMessage.message_id))?Number(cbMessage.message_id):0;
+          if(!alert||!alert.messageId||!cbMessageId||cbMessageId!==alert.messageId){
+            await answerCallback('التنبيه ده قديم، استخدم أحدث تنبيه للطلب ده 👑');
+            return send(req,res,200,{ok:true});
+          }
+          if(expireStalePendingCashOrder(o)){
+            await answerCallback('الطلب ده انتهى بعد 72 ساعة من غير تأكيد دفع واتلغى ⏳');
+            return send(req,res,200,{ok:true});
+          }
+          if(o.status!=='pending'){
+            await answerCallback('الطلب ده اتقرر قبل كده وحالته: '+(TELEGRAM_ORDER_STATUS_AR[o.status]||o.status));
+            refreshOwnerAlertMessage(o);
+            return send(req,res,200,{ok:true});
+          }
+          const applied=applyOrderStatus(o,action==='c'?'confirmed':'rejected','telegram');
+          if(!applied.ok){
+            await answerCallback('معرفناش ننفذ القرار ده: '+applied.error);
+            return send(req,res,200,{ok:true});
+          }
+          save();
+          await answerCallback(action==='c'?'تم تأكيد الدفع ✅ الطلب في قائمة التنفيذ':'تم رفض الطلب ❌');
+          refreshOwnerAlertMessage(o);
+          notifyTelegramNewOrder(o);notifyPendingOwnerAlerts();
+          return send(req,res,200,{ok:true});
+        }
+        if(typeof callback.data==='string'&&callback.data.startsWith('own:')){
+          await answerCallback('الزرار ده للمالك بس 👑');
+          return send(req,res,200,{ok:true});
+        }
         const cbLimited=telegramFaqRateLimited(cbChatId,cbFromId);
         if(cbLimited){await answerCallback(TELEGRAM_FAQ_TEXTS.busy);return send(req,res,200,{ok:true});}
         const cbMatch=typeof callback.data==='string'?
-          callback.data.match(/^faq:(menu|download|bundles|order|verify|coins|services|tracking|cancel|support|download_app|download_update|download_install|bundles_vodafone|bundles_etisalat|bundles_orange|bundles_we|order_how|order_pay|order_gift|verify_telegram|verify_whatsapp|verify_problem|coins_earn|coins_redeem|coins_gift|coins_referral|services_gas|services_electricity|services_water|services_landline|tracking_status|tracking_code|tracking_late|cancel_vodafone|cancel_etisalat|cancel_orange|cancel_we|support_whatsapp|support_telegram)$/):null;
+          callback.data.match(/^faq:(menu|download|bundles|order|verify|coins|services|tracking|cancel|support|legal|download_app|download_update|download_install|bundles_vodafone|bundles_etisalat|bundles_orange|bundles_we|order_how|order_pay|order_gift|verify_telegram|verify_whatsapp|verify_problem|coins_earn|coins_redeem|coins_gift|coins_referral|services_gas|services_electricity|services_water|services_landline|tracking_status|tracking_code|tracking_late|cancel_vodafone|cancel_etisalat|cancel_orange|cancel_we|support_whatsapp|support_telegram|legal_terms|legal_privacy)$/):null;
         if(!cbMatch){
           await answerCallback('اختار من القائمة 👑');
           if(cbChatType==='private')
@@ -2987,6 +3725,8 @@ const server=http.createServer(async(req,res)=>{
       if(chatType!=='private'){
         // الجروبات: مفيش إثبات رقم ولا محتوى طويل ولا بيانات. أمر موجه
         // للبوت باسمه يترد عليه برد قصير آمن وزر فتح البوت في الخاص.
+        // أمر موجه لبوت تاني بالاسم صمت كامل، حتى لو معاه رمز /start.
+        if(addressedToOther)return send(req,res,200,{ok:true});
         if(!commandMatch&&!startMatch&&!isPlainObject(message.contact))return send(req,res,200,{ok:true});
         if(!addressedToUs&&!startMatch)return send(req,res,200,{ok:true});
         recordTelegramBotUser(fromId,now);
@@ -3000,7 +3740,27 @@ const server=http.createServer(async(req,res)=>{
       if(commandMatch&&!startMatch){
         const command=commandMatch[1].toLowerCase();
         await faqReply(command==='support'?'support':
-          command==='download'?'download':'menu');
+          command==='download'?'download':
+          command==='privacy'?'legal_privacy':
+          command==='terms'?'legal_terms':'menu');
+        return send(req,res,200,{ok:true});
+      }
+      if(startMatch&&startMatch[1].startsWith('own_')){
+        // ربط المالك: الكود من اللوحة بس، مرة واحدة وقصير العمر، وأول
+        // مستخدم يفتحه يتربط بيه لحد مشاركة الرقم بالزر الرسمي.
+        pruneOwnerTelegramLinkRequests(now);
+        const key=telegramTokenHash(startMatch[1]);
+        const record=db.ownerTelegramLinkRequests[key];
+        if(!isPlainObject(record)||!(Number(record.expiresAt)>now)){
+          await reply('رابط ربط المالك انتهى أو اتستخدم قبل كده. ولّد رابط ربط جديد من لوحة تحكم JO Data.',faqKeyboard);
+          return send(req,res,200,{ok:true});
+        }
+        if(record.telegramUserId&&record.telegramUserId!==fromId){
+          await reply('رابط الربط ده مش ليك. الربط بيتم من لوحة تحكم JO Data بس.',faqKeyboard);
+          return send(req,res,200,{ok:true});
+        }
+        record.telegramUserId=fromId;record.telegramChatId=chatId;save();
+        await reply('أهلًا بيك يا مالك JO Data 👑 دوس زر «شارك رقم تليفونك» اللي تحت عشان نربط حساب تيليجرام ده بتنبيهات الطلبات النقدية. بعد الربط، أي طلب نقدي جديد هيوصلك هنا فورًا بزرّي تأكيد الدفع والرفض.',shareKeyboard);
         return send(req,res,200,{ok:true});
       }
       if(startMatch){
@@ -3025,6 +3785,36 @@ const server=http.createServer(async(req,res)=>{
         // يكون هو مرسل الرسالة نفسه، يعني الرقم رقمه هو على تيليجرام.
         if(Number(contact.user_id)!==fromId){
           await reply('لازم تشارك رقمك إنت من زر «شارك رقم تليفونك»، مش رقم حد تاني.',shareKeyboard);
+          return send(req,res,200,{ok:true});
+        }
+        // مشاركة رقم المالك أثناء ربطه من اللوحة: الكود يُحرق في كل
+        // محاولة، والربط المشفر يتبدل للحساب ده بس (القديم يفقد قوته).
+        pruneOwnerTelegramLinkRequests(now);
+        const ownerEntry=Object.entries(db.ownerTelegramLinkRequests).find(([,r])=>
+          isPlainObject(r)&&r.telegramUserId===fromId&&r.telegramChatId===chatId&&
+          Number(r.expiresAt)>now);
+        if(ownerEntry){
+          delete db.ownerTelegramLinkRequests[ownerEntry[0]];
+          const sharedOwnerPhone=normalizePhone(contact.phone_number);
+          if(!sharedOwnerPhone){
+            save();
+            await reply('الرقم اللي شاركته مش رقم موبايل مصري صالح، فما اتربطش حاجة. ولّد رابط ربط جديد من لوحة التحكم وجرّب تاني.',faqKeyboard);
+            return send(req,res,200,{ok:true});
+          }
+          const cipher=encryptOwnerTelegram(fromId,chatId,sharedOwnerPhone);
+          if(!cipher){
+            save();
+            await reply('معرفناش نربط حساب المالك دلوقتي. ولّد رابط ربط جديد من لوحة التحكم وجرّب تاني.',faqKeyboard);
+            return send(req,res,200,{ok:true});
+          }
+          const oldLink=db.ownerTelegram;
+          db.ownerTelegramGeneration=(Number(db.ownerTelegramGeneration)||0)+1;
+          db.ownerTelegram={v:1,cipher,generation:db.ownerTelegramGeneration,
+            linkedAt:isPlainObject(oldLink)&&Number(oldLink.linkedAt)?Number(oldLink.linkedAt):now,
+            updatedAt:now};
+          save();
+          await reply('تم ربط حساب تيليجرام المالك بنجاح 👑✅\nأي طلب نقدي جديد (باقة/خدمة/شراء كوينز) هيوصلك هنا فورًا بزرّي «تأكيد الدفع ✅» و«رفض ❌».\n⚠️ ما تأكدش أي دفع غير بعد ما تتأكد إن المبلغ وصلك فعلًا.',faqKeyboard);
+          notifyPendingOwnerAlerts();
           return send(req,res,200,{ok:true});
         }
         const entry=Object.entries(db.telegramVerifications).find(([,r])=>
@@ -3296,7 +4086,10 @@ const server=http.createServer(async(req,res)=>{
       const alreadyVerified=isVerified(a);
       a.phoneVerified=true;
       if(!alreadyVerified){a.verifiedAt=new Date().toISOString();a.phoneVerifiedMethod='owner_manual';}
-      deleteFreeVerificationsForPhone(a.phone);deleteTelegramVerificationsForPhone(a.phone);deleteTelegramLinkForPhone(a.phone);delete db.phoneOtps[a.phone];
+      deleteFreeVerificationsForPhone(a.phone);deleteTelegramVerificationsForPhone(a.phone);
+      // إثبات يدوي لحساب مثبت أصلًا لا يمس ربط تيليجرام شغال؛ الحذف لأول إثبات بس.
+      if(!alreadyVerified)deleteTelegramLinkForPhone(a.phone);
+      delete db.phoneOtps[a.phone];
       tryUnlockReferral(a);tryUnlockReferralsForOwner(a);save();
       return send(req,res,200,{ok:true,alreadyVerified,account:adminAccount(a)});
     }
@@ -3341,7 +4134,7 @@ const server=http.createServer(async(req,res)=>{
         other.previousDeviceId=other.deviceId;other.deviceId='';
         other.deviceUnboundAt=new Date().toISOString();
         other.phoneVerified=false;other.deviceVerified=false;other.verified=false;
-        other.verifiedAt='';other.phoneVerifiedRevokedAt=new Date().toISOString();delete db.phoneOtps[other.phone];deleteFreeVerificationsForPhone(other.phone);deleteTelegramVerificationsForPhone(other.phone);
+        other.verifiedAt='';other.phoneVerifiedRevokedAt=new Date().toISOString();delete db.phoneOtps[other.phone];deleteFreeVerificationsForPhone(other.phone);deleteTelegramVerificationsForPhone(other.phone);deleteTelegramLinkForPhone(other.phone);
       }
       // بعد فك ربط سابق deviceId فارغ: نحتفظ بـpreviousDeviceId المسجل بدل مسحه.
       const deviceChanged=acc.deviceId!==newDeviceId;
@@ -3677,7 +4470,7 @@ const server=http.createServer(async(req,res)=>{
         if(o.status==='pending'&&o.payWith==='cash'&&!o.paymentConfirmedAt&&
            Date.parse(o.createdAt||'')<cutoff){
           o.status='cancelled';o.expiredAt=new Date().toISOString();
-          o.updatedAt=o.expiredAt;changed=true;notifyTelegramNewOrder(o);
+          o.updatedAt=o.expiredAt;changed=true;notifyTelegramNewOrder(o);refreshOwnerAlertMessage(o);
         }
       }
       if(changed)save();
@@ -3763,6 +4556,8 @@ const server=http.createServer(async(req,res)=>{
       db.orders.unshift(o);
       idempotencyRecord(idemScope,idemKey,'order',o.id,phone,fingerprint);
       save();notifyTelegramNewOrder(o);
+      // تنبيه المالك الفوري للطلب النقدي المعلق بس؛ فشله لا يفشل الطلب.
+      notifyOwnerTelegramCashOrder(o,false).catch(()=>false);
       return send(req,res,201,{order:publicOrder(o)});
     }
     if(p==='/api/orders'&&req.method==='POST'){
@@ -3819,13 +4614,14 @@ const server=http.createServer(async(req,res)=>{
           carrier:'coins',carrierKey:'coins',carrierName:'شحن كوينز',
           bundle:bundleText,price,payWith:'cash',coinsHeld:0,
           coinTopupCredited:false,coinTopupReversed:false,
-          customerName:cleanText(b.customerName,80),paymentMethod:cleanText(b.paymentMethod,60),
+          customerName:cleanText(b.customerName,80),paymentMethod:['vodafone_cash','etisalat_cash','orange_cash','we_pay','instapay','bank_wallet','any_other'].includes(b.paymentMethod)?b.paymentMethod:'any_other',
           note:cleanText(b.note,300),
           registered:true,accountPhone:account.phone,deviceId,
           status:'pending',paymentConfirmationExpiresAt:paymentExpiryFromNow(),createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
         db.orders.unshift(o);
         idempotencyRecord(idemScope,idemKey,'order',o.id,phone,'topup:'+packCoins);
         save();notifyTelegramNewOrder(o);
+        notifyOwnerTelegramCashOrder(o,false).catch(()=>false);
         return send(req,res,201,{order:publicOrder(o)});
       }
       const lookup=lookupOrderBundle(b);
@@ -3903,11 +4699,13 @@ const server=http.createServer(async(req,res)=>{
       db.orders.unshift(o);
       idempotencyRecord(idemScope,idemKey,'order',o.id,phone,orderFingerprint);
       save();notifyTelegramNewOrder(o);
+      // تنبيه المالك الفوري للطلب النقدي المعلق بس؛ فشله لا يفشل الطلب.
+      notifyOwnerTelegramCashOrder(o,false).catch(()=>false);
       return send(req,res,201,{order:publicOrder(o)});
     }
     if(p==='/api/orders'&&req.method==='GET'){
       if(!(await requireOwner(req,res)))return;
-      return send(req,res,200,{orders:db.orders.map(o=>{const c=Object.assign({},o);delete c.deviceId;delete c.ipHash;delete c.telegramNotified;delete c.paymentEventId;return c;})});
+      return send(req,res,200,{orders:db.orders.map(ownerOrderOut)});
     }
     const om=p.match(/^\/api\/orders\/([\w-]+)\/status$/);
     if(om&&req.method==='POST'){
@@ -3915,79 +4713,20 @@ const server=http.createServer(async(req,res)=>{
       const b=await body(req);
       const o=db.orders.find(x=>x.id===om[1]);
       if(!o)return send(req,res,404,{error:'not found'});
-      const was=o.status,next=b.status||o.status;
-      if(!['pending','confirmed','done','cancelled','rejected'].includes(next))
-        return send(req,res,400,{error:'invalid status'});
-      // انتقالات مسموحة فقط. المالك يقدر يلغي مؤكدًا (confirmed->cancelled) مع رد الكوينز مرة واحدة،
-      // والحالات النهائية (done/cancelled/rejected) مقفولة إلا تكرار نفس الحالة.
-      const allowed={pending:['pending','confirmed','done','cancelled','rejected'],
-        confirmed:['confirmed','done','cancelled'],
-        done:['done'],cancelled:['cancelled'],rejected:['rejected']};
-      if(!(allowed[was]||[]).includes(next))return send(req,res,409,{error:'invalid status transition'});
-      // شحن الكوينز: التأكيد (أو done مباشرة) يضيف الباقة مرة واحدة فقط بعلم coinTopupCredited،
-      // وإلغاء المؤكد يخصمها مرة واحدة بعلم coinTopupReversed. لو اتصرفت والرصيد لا يكفي،
-      // يُمنع الإلغاء برسالة واضحة ولا تتغير الحالة ولا يصبح الرصيد سالبًا.
-      // الكوينز المشتراة لا تدخل حد الكسب اليومي 100 (ليست كسبًا)، فتُضاف كاملة.
-      const isCoinTopup=o.type==='coin-topup';
-      if(isCoinTopup&&!validCoinTopupOrder(o))
-        return send(req,res,409,{error:'طلب شحن الكوينز ده بياناته غير صالحة',code:'coin_topup_invalid_order'});
-      const topupAccount=isCoinTopup?findAccount(o.phone):null;
-      if(isCoinTopup&&(next==='confirmed'||next==='done')&&!o.coinTopupCredited&&!o.coinTopupReversed&&!topupAccount)
-        return send(req,res,409,{error:'حساب شحن الكوينز مش موجود، التأكيد اتوقف',code:'coin_topup_account_not_found'});
-      if(isCoinTopup&&next==='cancelled'&&was==='confirmed'&&o.coinTopupCredited&&!o.coinTopupReversed){
-        if(!topupAccount)
-          return send(req,res,409,{error:'حساب شحن الكوينز مش موجود، الإلغاء اتوقف',code:'coin_topup_account_not_found'});
-        ensureAccountFields(topupAccount);
-        if(topupAccount.coins<o.packCoins)
-          return send(req,res,409,{error:'مش قادر تلغي شحن الكوينز المؤكد لأن الكوينز اتصرفت والرصيد الحالي '+topupAccount.coins+' أقل من '+o.packCoins,
-            code:'coin_topup_already_spent',balance:topupAccount.coins,packCoins:o.packCoins});
+      const next=b.status||o.status;
+      if(expireStalePendingCashOrder(o)&&next!=='cancelled')
+        return send(req,res,409,{error:'الطلب انتهى بعد 72 ساعة من غير تأكيد دفع واتلغى',code:'order_expired',status:o.status});
+      // نفس انتقالات/معالجة زرّي تيليجرام المالك بالظبط (applyOrderStatus).
+      const applied=applyOrderStatus(o,next,'panel');
+      if(!applied.ok){
+        const out={error:applied.error};
+        if(applied.code)out.code=applied.code;
+        if(applied.balance!==undefined)out.balance=applied.balance;
+        if(applied.packCoins!==undefined)out.packCoins=applied.packCoins;
+        return send(req,res,applied.status,out);
       }
-      o.status=next;o.updatedAt=new Date().toISOString();
-      if(isCoinTopup&&(next==='confirmed'||next==='done')&&!o.coinTopupCredited&&!o.coinTopupReversed){
-        ensureAccountFields(topupAccount);
-        topupAccount.coins+=o.packCoins;topupAccount.purchasedCoins=(topupAccount.purchasedCoins||0)+o.packCoins;
-        o.coinTopupCredited=true;
-        o.coinTopupCreditedCoins=o.packCoins;
-        o.coinTopupCreditedAt=new Date().toISOString();
-      }
-      if(isCoinTopup&&next==='cancelled'&&was==='confirmed'&&o.coinTopupCredited&&!o.coinTopupReversed){
-        ensureAccountFields(topupAccount);
-        const fromPurchased=Math.min(topupAccount.purchasedCoins||0,o.packCoins);
-        topupAccount.purchasedCoins-=fromPurchased;
-        topupAccount.earnedCoins=Math.max(0,(topupAccount.earnedCoins||0)-(o.packCoins-fromPurchased));
-        topupAccount.coins-=o.packCoins;
-        o.coinTopupReversed=true;
-        o.coinTopupReversedAt=new Date().toISOString();
-      }
-      if((next==='cancelled'||next==='rejected')&&o.coinsHeld>0&&!o.coinsRefunded){
-        // الرد لحساب الدافع نفسه (المرسل في الهدية)، كاملًا وبنفس تقسيمة
-        // المكتسبة/المشتراة، ومرة واحدة فقط بعلم coinsRefunded.
-        const acc=findAccount(normalizePhone(o.payerPhone)||normalizePhone(o.accountPhone)||o.phone);
-        if(acc){ensureAccountFields(acc);
-          const rp=Math.max(0,Math.min(o.coinsHeld,Math.floor(Number(o.coinsHeldPurchased)||0)));
-          acc.coins+=rp;acc.purchasedCoins=(acc.purchasedCoins||0)+rp;
-          refundEarnedCoins(acc,o.coinsHeld-rp);}
-        o.coinsRefunded=true;
-      }
-      // أول طلب مدفوع مؤكد يفتح الإحالة: كاش فقط، سعره>0، ورقمه هو رقم حساب الصديق نفسه.
-      // طلب الدفع بالكوينز لا يُحسب طلبًا مدفوعًا، وطلب لرقم آخر لا يفتح إحالة هذا الحساب.
-      // شحن الكوينز يُحسب فقط كطلب مدفوع حقيقي مؤكد أُضيفت كوينزه ولم يُلغَ (لا معلق ولا مرفوض).
-      if((o.status==='confirmed'||o.status==='done')&&qualifyingPaidOrder(o,normalizePhone(o.phone))){
-        // العلم يتخزن على الرقم حتى لو لسه ما سجلش حساب كوينز، ويفتح
-        // إحالته بعد التسجيل وإثبات الرقم؛ ولو الحساب موجود يفتح دلوقتي.
-        refreshPaidOrderFlagForPhone(o.phone);
-        const acc=findAccount(o.phone);
-        if(acc){ensureAccountFields(acc);tryUnlockReferral(acc);}
-      }
-      if(next==='cancelled'&&was==='confirmed'){
-        const acc=findAccount(o.phone);
-        if(acc)ensureAccountFields(acc);
-        refreshPaidOrderFlagForPhone(o.phone);
-      }
-      save();notifyTelegramNewOrder(o);
-      // نفس تنقية قائمة الطلبات: معرّف الجهاز وبصمة الـIP لا يخرجان حتى للمالك.
-      const orderOut=Object.assign({},o);delete orderOut.deviceId;delete orderOut.ipHash;delete orderOut.telegramNotified;delete orderOut.paymentEventId;
-      return send(req,res,200,{order:orderOut});
+      save();notifyTelegramNewOrder(o);refreshOwnerAlertMessage(o);notifyPendingOwnerAlerts();
+      return send(req,res,200,{order:ownerOrderOut(o)});
     }
     // استبدال الكوينز برصيد: جهاز مسجل + رقم مُثبت + حجز فوري (20 كوينز = 1 جنيه، من 100 كوينز)
     if(p==='/api/redeem'&&req.method==='POST'){
@@ -4171,4 +4910,6 @@ server.on('clientError',(err,socket)=>{
   try{socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');}catch(e){}
 });
 server.headersTimeout=15000;server.requestTimeout=30000;
-server.listen(PORT,()=>{console.log('JO Data server on port '+PORT+' (storage: '+storageStatus+')');setupTelegramMenuButton();});
+server.listen(PORT,()=>{console.log('JO Data server on port '+PORT+' (storage: '+storageStatus+')');setupTelegramMenuButton();startAutomaticBackups();
+  // طلبات نقدية معلقة لسه ما وصلهاش تنبيه مالك (اتعملت قبل الربط أو فشل إرسالها): محاولة عند التشغيل.
+  const t=setTimeout(()=>{try{notifyPendingOwnerAlerts();}catch(e){}},500);if(t.unref)t.unref();});

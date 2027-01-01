@@ -145,6 +145,39 @@ label{font-weight:700}
         </div>
         <p class="muted small" id="autoApprovalAudit">آخر موافقة تلقائية: —</p>
       </div>
+      <div class="item" id="backupCard">
+        <div class="head">
+          <h3 style="margin:0">النسخ الاحتياطي 👑</h3>
+          <span class="status pending" id="backupState">جارٍ التحميل…</span>
+        </div>
+        <p class="muted">السيرفر بيحفظ نسخة من البيانات أول بأول: عند التشغيل، وبعدين بيفحص كل ساعة وبيعمل نسخة جديدة لو البيانات اتغيرت. بيحتفظ بآخر 24 نسخة وبيحذف الأقدم تلقائيًا. نزّل أحدث نسخة كملف واحد واحفظها على موبايلك بره Railway.</p>
+        <p class="muted small" id="backupInfo">آخر نسخة: —</p>
+        <div class="actions">
+          <button type="button" id="backupCreateBtn" class="ok">اعمل نسخة دلوقتي</button>
+          <button type="button" id="backupDownloadBtn" class="info">تنزيل أحدث نسخة</button>
+        </div>
+      </div>
+
+      <div class="item" id="ownerTelegramCard">
+        <div class="head">
+          <h3 style="margin:0">تنبيهات تيليجرام للمالك 👑</h3>
+          <span class="status pending" id="ownerTelegramState">جارٍ التحميل…</span>
+        </div>
+        <p class="muted">أي طلب نقدي جديد (باقة أو خدمة أو شراء كوينز) هيوصلك فورًا على تيليجرام بكود التتبع والمبلغ والرقم، ومعاه زرارين: «تأكيد الدفع ✅» و«رفض ❌». التأكيد بينقل الطلب لقائمة التنفيذ، والرفض بيلغيه ويرجّع أي كوينز محجوزة. <strong>ما تأكدش أي دفع غير بعد ما تتأكد إن المبلغ وصلك فعلًا.</strong> طلبات الدفع بالكوينز مش بيجيلها تنبيه مالك لأنها بتتأكد تلقائيًا بعد حجز الكوينز.</p>
+        <p class="muted small" id="ownerTelegramInfo">حالة الربط: —</p>
+        <div class="actions">
+          <button type="button" id="ownerTelegramLinkBtn" class="ok">ولّد رابط ربط حسابي</button>
+          <button type="button" id="ownerTelegramTestBtn" class="info">اختبار تنبيه</button>
+          <button type="button" id="ownerTelegramUnlinkBtn" class="danger">فك الربط</button>
+        </div>
+        <div id="ownerTelegramLinkBox" class="hidden" style="margin-top:10px">
+          <p class="muted small">افتح الرابط ده بنفسك في تيليجرام خلال 10 دقائق، وبعدين دوس زر «شارك رقم تليفونك» الرسمي في البوت. الرابط سري وقصير العمر وبيشتغل مرة واحدة — ما تبعتهوش لأي حد.</p>
+          <div class="row">
+            <input id="ownerTelegramLinkUrl" readonly dir="ltr" style="flex:1 1 280px" aria-label="رابط ربط تيليجرام المالك">
+            <a id="ownerTelegramLinkOpen" href="#" target="_blank" rel="noopener noreferrer"><button type="button">افتح في تيليجرام ✈️</button></a>
+          </div>
+        </div>
+      </div>
       <div id="ordersList"></div>
       <details><summary>عرض JSON الخام للتشخيص فقط</summary><pre id="ordersRaw">—</pre></details>
     </section>
@@ -266,7 +299,7 @@ label{font-weight:700}
 <script>
 'use strict';
 /* ===== الحالة: التوكن في ذاكرة الصفحة فقط، ولا يُخزَّن في المتصفح إطلاقًا ===== */
-var state={token:'',orders:[],redemptions:[],accounts:[],pendingRegistrations:[],autoApproval:null,busy:false,catalogDirty:false,orderFilter:'all',redFilter:'all',accFilter:'all'};
+var state={token:'',session:0,orders:[],redemptions:[],accounts:[],pendingRegistrations:[],autoApproval:null,backup:null,ownerTelegram:null,busy:false,catalogDirty:false,orderFilter:'all',redFilter:'all',accFilter:'all'};
 var CARRIERS={vodafone:'فودافون',etisalat:'اتصالات',orange:'أورانج',we:'WE'};
 var STATUS={pending:'معلق ⏳',confirmed:'تمت الموافقة — في قائمة التنفيذ ✅',approved:'تمت الموافقة — في قائمة التنفيذ ✅',done:'تم التنفيذ ✔️',cancelled:'ملغي ❌',rejected:'مرفوض ❌'};
 
@@ -300,9 +333,14 @@ function api(path,opts){
   opts=opts||{};
   var headers={'Authorization':'Bearer '+state.token};
   if(opts.body!=null)headers['Content-Type']='application/json';
+  // مهلة صريحة: طلب معلّق على الشبكة لا يقفل اللوحة (والخروج) للأبد.
+  var ctrl=(typeof AbortController!=='undefined')?new AbortController():null;
+  var timer=ctrl?setTimeout(function(){ctrl.abort();},30000):null;
   return fetch(path,{method:opts.method||'GET',headers:headers,
     body:opts.body!=null?(typeof opts.body==='string'?opts.body:JSON.stringify(opts.body)):undefined,
-    cache:'no-store',credentials:'same-origin'})
+    cache:'no-store',credentials:'same-origin',signal:ctrl?ctrl.signal:undefined})
+  .then(function(r){if(timer)clearTimeout(timer);return r;},
+        function(e){if(timer)clearTimeout(timer);throw e;})
   .then(function(r){
     return r.json().catch(function(){return {};}).then(function(data){
       return {ok:r.ok,status:r.status,data:data};
@@ -312,7 +350,7 @@ function api(path,opts){
 function errText(res,what){
   if(res.data&&res.data.error==='account already registered on another device')
     return 'الرقم اتثبت من واتساب صاحبه، بس الحساب لسه مربوط بجهاز تاني. فك ربط الجهاز القديم من قسم إعادة ربط الجهاز، وبعدها خلي العميل يطلب كود إثبات جديد من التطبيق ووافق عليه عشان يتربط بجهازه الجديد.';
-  if(res.data&&res.data.error==='device already registered')
+  if(res.data&&res.data.error==='device already registered to another account')
     return 'الجهاز ده مربوط بحساب تاني، فالتسجيل ما كملش. راجع حسابات العميل قبل أي فك ربط.';
   if(res.data&&typeof res.data.error==='string'&&/[\u0600-\u06FF]/.test(res.data.error))return res.data.error;
   if(res.status===401)return 'كلمة سر المالك غلط أو انتهت — اعمل خروج وادخل تاني.';
@@ -326,6 +364,8 @@ function errText(res,what){
 /* ===== تأكيد قبل الإجراءات المالية/النهائية ===== */
 var confirmResolve=null;
 function confirmAction(title,lines,yesLabel,danger){
+  // ضغطة مزدوجة والنافذة مفتوحة: لا showModal تانية (بترمي خطأ) ولا استبدال للقرار المنتظر.
+  if($('confirmDlg').open)return Promise.resolve(false);
   return new Promise(function(resolve){
     confirmResolve=resolve;
     $('confirmTitle').textContent=title;
@@ -335,7 +375,7 @@ function confirmAction(title,lines,yesLabel,danger){
     yes.className=danger?'danger':'ok';
     var dlg=$('confirmDlg');
     if(typeof dlg.showModal==='function')dlg.showModal();
-    else resolve(window.confirm(title+'\n'+lines.join('\n')));
+    else{confirmResolve=null;resolve(window.confirm(title+'\n'+lines.join('\n')));}
     yes.focus();
   });
 }
@@ -365,6 +405,7 @@ function runAction(fn){
 
 /* ===== تحميل البيانات ===== */
 function loadAll(silent){
+  var mySession=state.session,myToken=state.token;
   // تحميل متسلسل يقف عند أول رفض، عشان غلطة باسورد واحدة ما تتحسبش 3 محاولات قفل.
   return api('/api/orders').then(function(r1){
     if(!r1.ok)return [r1];
@@ -372,10 +413,19 @@ function loadAll(silent){
       if(!r2.ok)return [r1,r2];
       return api('/api/accounts').then(function(r3){
         if(!r3.ok)return [r1,r2,r3];
-        return api('/api/owner/auto-approval').then(function(r4){return [r1,r2,r3,r4];});
+        return api('/api/owner/auto-approval').then(function(r4){
+          if(!r4.ok)return [r1,r2,r3,r4];
+          return api('/api/owner/backup-status').then(function(r5){
+            if(!r5.ok)return [r1,r2,r3,r4,r5];
+            return api('/api/owner/telegram').then(function(r6){return [r1,r2,r3,r4,r5,r6];});
+          });
+        });
       });
     });
   }).then(function(rs){
+    // خروج أو دخول جديد أثناء التحميل: النتيجة القديمة لا ترجع بيانات
+    // العملاء لصفحة خرج منها المالك خلاص.
+    if(mySession!==state.session||myToken!==state.token)return false;
     var bad=rs.filter(function(r){return !r.ok;})[0];
     if(bad){
       // لو الجلسة انتهت/التوكن اتغير واللوحة مفتوحة: اخرج فورًا، وإلا فضل
@@ -394,6 +444,8 @@ function loadAll(silent){
     state.telegramVerificationAvailable=rs[2].data.telegramVerificationAvailable===true;
     state.telegramBotUsers=(rs[2].data.telegramBotUsers&&typeof rs[2].data.telegramBotUsers==='object')?rs[2].data.telegramBotUsers:null;
     state.autoApproval=(rs[3]&&rs[3].data.autoApproval&&typeof rs[3].data.autoApproval==='object')?rs[3].data.autoApproval:null;
+    state.backup=(rs[4]&&rs[4].data.backup&&typeof rs[4].data.backup==='object')?rs[4].data.backup:null;
+    state.ownerTelegram=(rs[5]&&rs[5].data.ownerTelegram&&typeof rs[5].data.ownerTelegram==='object')?rs[5].data.ownerTelegram:null;
     $('ordersRaw').textContent=JSON.stringify(rs[0].data,null,2);
     $('redsRaw').textContent=JSON.stringify(rs[1].data,null,2);
     $('accountsRaw').textContent=JSON.stringify(rs[2].data,null,2);
@@ -421,7 +473,37 @@ function renderAutoApproval(){
     +(a.paymentConfirmationConfigured?' (بوابة التأكيد مهيأة).':' (بوابة التأكيد لسه مش مربوطة).')
     +' التنفيذ الفعلي يظل يدويًا حتى ربط الموزع.';
 }
-function renderAll(){renderSummary();renderAutoApproval();renderOrders();renderReds();renderFreeVerifications();renderAccounts();}
+function renderBackup(){
+  var b=state.backup,stateEl=$('backupState'),info=$('backupInfo');
+  if(!stateEl||!info)return;
+  if(!b){stateEl.textContent='غير متاحة في نسخة السيرفر دي';stateEl.className='status pending';info.textContent='آخر نسخة: —';return;}
+  var latest=b.latest;
+  stateEl.textContent=latest?'شغالة ✅':'لسه بتتجهز ⏳';
+  stateEl.className='status '+(latest?'confirmed':'pending');
+  var hours=Math.round((Number(b.intervalMs)||3600000)/360000)/10;
+  info.textContent=latest
+    ?'آخر نسخة: '+fmtTime(latest.createdAt)+' — الحجم: '+Math.max(1,Math.round((Number(latest.sizeBytes)||0)/1024))+' كيلوبايت — النسخ المحفوظة: '+(b.count||0)+' من '+(b.keep||24)+' — الفحص كل '+(hours===1?'ساعة':hours+' ساعة')+(b.lastError?' — آخر خطأ: '+b.lastError:'')
+    :'لسه مفيش نسخة محفوظة. دوس «اعمل نسخة دلوقتي» أو استنى أول نسخة تلقائية بعد تشغيل السيرفر.';
+}
+function renderOwnerTelegram(){
+  var t=state.ownerTelegram,stateEl=$('ownerTelegramState'),info=$('ownerTelegramInfo');
+  if(!stateEl||!info)return;
+  if(!t){stateEl.textContent='غير متاحة في نسخة السيرفر دي';stateEl.className='status pending';info.textContent='حالة الربط: —';return;}
+  if(!t.configured){
+    stateEl.textContent='البوت لسه مش مهيأ ⏳';stateEl.className='status pending';
+    info.textContent='ربط تنبيهات المالك هيشتغل أول ما مفتاح البوت واسم البوت وسر الويب هوك يتحطوا في متغيرات Railway.';
+    return;
+  }
+  if(t.linked){
+    stateEl.textContent='مربوط ✅';stateEl.className='status confirmed';
+    info.textContent='حساب تيليجرام المالك مربوط'+(t.phoneMasked?' برقم '+t.phoneMasked:'')+(t.linkedAt?' من '+fmtTime(t.linkedAt):'')+'. التنبيهات الفورية شغالة للطلبات النقدية الجديدة.';
+  }else{
+    stateEl.textContent='لسه مش مربوط ⏳';stateEl.className='status pending';
+    info.textContent='دوس «ولّد رابط ربط حسابي» وافتح الرابط في تيليجرام وشارك رقمك من الزر الرسمي في البوت، وبعدين دوس «اختبار تنبيه» عشان تتأكد.'
+      +(t.pendingLinkExpiresAt?' في رابط ربط مستني وينتهي '+fmtTime(t.pendingLinkExpiresAt)+'.':'');
+  }
+}
+function renderAll(){renderSummary();renderAutoApproval();renderBackup();renderOwnerTelegram();renderOrders();renderReds();renderFreeVerifications();renderAccounts();}
 function setBadge(id,n){var b=$(id);b.textContent=n;b.classList.toggle('hidden',!n);}
 function renderSummary(){
   var po=state.orders.filter(function(o){return o.status==='pending';}).length;
@@ -456,7 +538,11 @@ function actionBtn(label,cls,fn){
   b.addEventListener('click',function(){fn();});return b;
 }
 function matchesSearch(q,item){
-  if(!q)return true;q=q.trim().toLowerCase();
+  if(!q)return true;
+  q=q.trim().toLowerCase()
+    .replace(/[٠-٩]/g,function(d){return String('٠١٢٣٤٥٦٧٨٩'.indexOf(d));})
+    .replace(/[۰-۹]/g,function(d){return String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d));});
+  var qPhone=normalizePhone(q);if(qPhone)q=qPhone;
   var carrierKey=String(item.carrier||item.carrierId||item.carrierKey||'').toLowerCase();
   return [item.phone,item.id,item.name,item.customerName,item.giftName,item.payerPhone,item.bundle,item.company,item.subscriberId,item.serviceName,item.carrierName,item.paymentMethod,
     item.refCode,item.referralCode,carrierKey,CARRIERS[carrierKey]
@@ -479,6 +565,88 @@ $('autoApprovalToggle').addEventListener('click',function(){
     });
   });
 });
+
+$('backupCreateBtn').addEventListener('click',function(){
+  return runAction(function(){
+    return api('/api/owner/backup',{method:'POST',body:{}}).then(function(res){
+      if(res.ok){toast('اتعملت نسخة احتياطية جديدة ✅','ok');return loadAll(true);}
+      toast(errText(res,'النسخة الاحتياطية'),'err');return loadAll(true);
+    });
+  });
+});
+$('backupDownloadBtn').addEventListener('click',function(){
+  return runAction(function(){
+    var ctrl=(typeof AbortController!=='undefined')?new AbortController():null;
+    var timer=ctrl?setTimeout(function(){ctrl.abort();},60000):null;
+    return fetch('/api/owner/backup/download',{headers:{'Authorization':'Bearer '+state.token},cache:'no-store',credentials:'same-origin',signal:ctrl?ctrl.signal:undefined})
+    .then(function(r){if(timer)clearTimeout(timer);return r;},
+          function(e){if(timer)clearTimeout(timer);throw e;})
+    .then(function(r){
+      if(!r.ok)throw new Error('backup download failed');
+      var name='jo-data-backup.json';
+      var cd=r.headers.get('Content-Disposition')||'';
+      var m=/filename="([^"]+)"/.exec(cd);if(m)name=m[1];
+      return r.blob().then(function(blob){return {blob:blob,name:name};});
+    }).then(function(out){
+      var url=URL.createObjectURL(out.blob);
+      var a=document.createElement('a');a.href=url;a.download=out.name;
+      document.body.appendChild(a);a.click();a.remove();
+      setTimeout(function(){URL.revokeObjectURL(url);},5000);
+      toast('نزلت أحدث نسخة احتياطية ✅ احفظها في مكان آمن','ok');
+      return loadAll(true);
+    });
+  });
+});
+
+
+$('ownerTelegramLinkBtn').addEventListener('click',function(){
+  return runAction(function(){
+    return api('/api/owner/telegram/link-request',{method:'POST',body:{}}).then(function(res){
+      if(res.ok&&res.data.telegramUrl){
+        $('ownerTelegramLinkUrl').value=res.data.telegramUrl;
+        $('ownerTelegramLinkOpen').href=res.data.telegramUrl;
+        $('ownerTelegramLinkBox').classList.remove('hidden');
+        toast('اتولّد رابط الربط ✅ افتحه في تيليجرام خلال 10 دقائق وشارك رقمك من الزر الرسمي','ok');
+        return loadAll(true);
+      }
+      toast(errText(res,'رابط ربط تيليجرام المالك'),'err');return loadAll(true);
+    });
+  });
+});
+$('ownerTelegramTestBtn').addEventListener('click',function(){
+  return runAction(function(){
+    return api('/api/owner/telegram/test',{method:'POST',body:{}}).then(function(res){
+      if(res.ok){toast('اتبعت التنبيه التجريبي لتيليجرام ✅ شوفه عندك','ok');return loadAll(true);}
+      toast(errText(res,'التنبيه التجريبي'),'err');return loadAll(true);
+    });
+  });
+});
+$('ownerTelegramUnlinkBtn').addEventListener('click',function(){
+  return confirmAction('فك ربط تيليجرام المالك',[
+    'تنبيهات الطلبات النقدية هتقف، وأزرار التأكيد/الرفض في الرسايل القديمة مش هتشتغل تاني.',
+    'تقدر تربط حسابك تاني في أي وقت برابط ربط جديد من اللوحة.'
+  ],'أيوه، فك الربط',true).then(function(yes){
+    if(!yes)return;
+    return runAction(function(){
+      return api('/api/owner/telegram/unlink',{method:'POST',body:{}}).then(function(res){
+        if(res.ok){
+          $('ownerTelegramLinkBox').classList.add('hidden');
+          $('ownerTelegramLinkUrl').value='';
+          toast('اتفك ربط تيليجرام المالك ✓','ok');return loadAll(true);
+        }
+        toast(errText(res,'فك ربط تيليجرام المالك'),'err');return loadAll(true);
+      });
+    });
+  });
+});
+function resendOwnerTelegramAlert(o){
+  return runAction(function(){
+    return api('/api/owner/telegram/resend',{method:'POST',body:{orderId:o.id}}).then(function(res){
+      if(res.ok){toast('اتبعت تنبيه تيليجرام للطلب '+(o.id||'')+' ✅','ok');return loadAll(true);}
+      toast(errText(res,'تنبيه تيليجرام'),'err');return loadAll(true);
+    });
+  });
+}
 
 /* ===== الطلبات ===== */
 function orderSummaryLines(o,verb,next){
@@ -541,10 +709,14 @@ function renderOrders(){
     if(o.payerPhone&&o.payerPhone!==o.phone)field(g,'حساب الدافع',o.payerPhone);
     if(o.autoApprovedAt)field(g,'الموافقة','تلقائية ✅ '+(o.autoApprovalReason==='coins_held'?'بعد حجز الكوينز':'بعد تأكيد دفع رسمي')+' — '+fmtTime(o.autoApprovedAt));
     if(o.paymentConfirmedAt)field(g,'تأكيد الدفع','رسمي ✅ '+(o.paymentProvider||'')+' — '+fmtTime(o.paymentConfirmedAt));
+    if(o.payWith==='cash')field(g,'تنبيه تيليجرام المالك',o.ownerTelegramAlertSent?'اتبعت ✅':'لسه ما اتبعتش ⏳');
+    if(o.ownerDecisionVia)field(g,'قرار المالك',o.ownerDecisionVia==='telegram'?'من تيليجرام ✈️':'من لوحة التحكم 👑');
     field(g,'وقت الطلب',fmtTime(o.createdAt));
     field(g,'كود التتبع',o.id,'code');
     card.appendChild(g);
     var acts=el('div','actions');
+    if(o.status==='pending'&&o.payWith==='cash')
+      acts.appendChild(actionBtn('✈️ إعادة إرسال تنبيه تيليجرام','info',function(){resendOwnerTelegramAlert(o);}));
     if(o.status==='pending'){
       acts.appendChild(actionBtn('✅ تأكيد الطلب','ok',function(){changeOrderStatus(o,'confirmed','تأكيد الطلب',false);}));
       acts.appendChild(actionBtn('✔️ تم التنفيذ','info',function(){changeOrderStatus(o,'done','تعليم الطلب كمنفذ',false);}));
@@ -716,7 +888,7 @@ function rebindDevice(rawPhone,rawDevice){
         if(res.ok){toast('تمت إعادة ربط جهاز العميل '+phone+' بنجاح ✓','ok');
           $('rebindPhone').value='';$('rebindDevice').value='';return loadAll(true);}
         if(res.status===404)
-          toast('السيرفر الحالي ما فيهوش مسار إعادة ربط الجهاز لسه — غالبًا نسخة السيرفر الجديدة ما اترفعتش. ما اتغيرش حاجة في حساب العميل.','err');
+          toast('الرقم ده مش مسجل في التطبيق، أو نسخة السيرفر الحالية لسه ما فيهاش إعادة ربط الجهاز. ما اتغيرش حاجة في حساب العميل.','err');
         else toast(errText(res,'الحساب'),'err');
       });
     });
@@ -809,8 +981,10 @@ function catalogSummary(v){
     ' · أورانج: '+v.counts.orange+' · WE: '+v.counts.we+' · الإجمالي: '+v.total+' باقة';
 }
 function loadCatalog(){
+  var mySession=state.session;
   return fetch('/api/catalog',{cache:'no-store'}).then(function(r){return r.json();})
   .then(function(c){
+    if(mySession!==state.session)return;
     $('cat').value=JSON.stringify(c,null,2);state.catalogDirty=false;
     $('catalogMeta').textContent='الكتالوج الحالي على السيرفر: نسخة '+(c.version==null?'—':c.version)+
       (c.updatedAt?' · آخر تحديث '+fmtTime(c.updatedAt):'');
@@ -890,7 +1064,9 @@ function renderAppUpdate(u,source){
   }
 }
 function loadAppUpdate(){
+  var mySession=state.session;
   return api('/api/owner/app-update').then(function(res){
+    if(mySession!==state.session)return;
     if(res.ok)renderAppUpdate(res.data.appUpdate,res.data.source);
     else $('updMsg').textContent='مش قادرين نحمّل إعداد التحديث: '+String(res.data.error||errText(res,'إعداد التحديث'));
   });
@@ -920,27 +1096,46 @@ function login(){
   var tok=$('tok').value.trim();
   if(!tok){toast('اكتب كلمة سر المالك أولًا.','err');return;}
   if(tok.length<20){toast('كلمة سر المالك قصيرة ومرفوضة: لازم تكون 20 حرف على الأقل.','err');return;}
-  state.token=tok;
+  state.token=tok;state.session++;
   return runAction(function(){
     return loadAll(true).then(function(ok){
-      if(!ok){state.token='';return;}
+      if(!ok){state.token='';state.session++;return;}
       $('tok').value='';
       $('loginCard').classList.add('hidden');
       $('panel').classList.remove('hidden');
       toast('أهلًا بيك يا مالك JO Data 👑 اتحمّلت البيانات.','ok');
       if(!state.catalogDirty)loadCatalog();
-      loadAppUpdate();
+      loadAppUpdate().catch(function(){});
+    },function(e){
+      // فشل شبكة أثناء الدخول: التوكن يتمسح فورًا، وإلا فضل التحديث
+      // التلقائي يشتغل بالتوكن واللوحة مخفية أصلًا.
+      state.token='';state.session++;throw e;
     });
   });
 }
 function logout(){
-  state.token='';state.orders=[];state.redemptions=[];state.accounts=[];state.catalogDirty=false;
+  state.session++;
+  state.token='';state.backup=null;state.ownerTelegram=null;state.orders=[];state.redemptions=[];state.accounts=[];state.pendingRegistrations=[];state.autoApproval=null;state.telegramBotUsers=null;state.telegramVerificationAvailable=false;state.catalogDirty=false;
   $('tok').value='';$('ordersRaw').textContent='—';$('redsRaw').textContent='—';$('accountsRaw').textContent='—';
+  $('ownerTelegramLinkBox').classList.add('hidden');$('ownerTelegramLinkUrl').value='';$('ownerTelegramLinkOpen').href='#';
   $('ordersList').replaceChildren();$('redsList').replaceChildren();$('accountsList').replaceChildren();$('freeVerificationList').replaceChildren();
   $('summary').replaceChildren();$('cat').value='';$('updCode').value='';$('updName').value='';$('updUrl').value='';
   ['orderSearch','redSearch','accSearch','verifyPhone','rebindPhone','rebindDevice'].forEach(function(id){$(id).value='';});
   $('catalogMeta').textContent='لسه ما اتحمّلش الكتالوج الحالي.';
   $('updMsg').textContent='لسه ما اتحمّلش إعداد التحديث الحالي.';
+  // كل نص ديناميكي فيه بيانات مالك/عملاء يتصفر، مش القوائم بس:
+  // آخر موافقة تلقائية، حالة النسخ، رقم تيليجرام المالك المقنّع،
+  // عدّاد البوت، رسالة فحص الكتالوج، ونافذة التأكيد والتنبيه.
+  $('autoApprovalState').textContent='جارٍ التحميل…';$('autoApprovalState').className='status pending';
+  $('autoApprovalAudit').textContent='آخر موافقة تلقائية: —';
+  $('backupState').textContent='جارٍ التحميل…';$('backupState').className='status pending';
+  $('backupInfo').textContent='آخر نسخة: —';
+  $('ownerTelegramState').textContent='جارٍ التحميل…';$('ownerTelegramState').className='status pending';
+  $('ownerTelegramInfo').textContent='حالة الربط: —';
+  $('telegramBotUsers').textContent='مستخدمي بوت تيليجرام: — (العدّ من وقت تفعيل العدّاد)';
+  $('catMsg').replaceChildren();
+  $('confirmTitle').textContent='تأكيد';$('confirmBody').replaceChildren();
+  var toastEl=$('toast');toastEl.textContent='';toastEl.className='';toastEl.style.display='none';
   $('loadedAt').textContent='';setBadge('badgeOrders',0);setBadge('badgeReds',0);setBadge('badgeAccounts',0);
   $('panel').classList.add('hidden');$('loginCard').classList.remove('hidden');
   toast('تم الخروج ومسح كلمة السر والبيانات من الصفحة.','info');

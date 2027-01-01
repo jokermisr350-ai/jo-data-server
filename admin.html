@@ -134,6 +134,17 @@ label{font-weight:700}
         </div>
         <input id="orderSearch" type="search" placeholder="بحث برقم العميل أو كود التتبع">
       </div>
+      <div class="item" id="autoApprovalCard">
+        <div class="head">
+          <h3 style="margin:0">الموافقة التلقائية 👑</h3>
+          <span class="status pending" id="autoApprovalState">جارٍ التحميل…</span>
+        </div>
+        <p class="muted" id="autoApprovalText">طلبات الكوينز المحجوزة فعليًا تدخل التنفيذ تلقائيًا. طلبات التحويل النقدي والخدمات وشراء الكوينز لا تُعتمد تلقائيًا إلا بعد تأكيد دفع رسمي من بوابة دفع مستقبلية، والتنفيذ الفعلي يظل يدويًا حتى ربط الموزع.</p>
+        <div class="actions">
+          <button type="button" id="autoApprovalToggle" class="ok">تشغيل / إيقاف</button>
+        </div>
+        <p class="muted small" id="autoApprovalAudit">آخر موافقة تلقائية: —</p>
+      </div>
       <div id="ordersList"></div>
       <details><summary>عرض JSON الخام للتشخيص فقط</summary><pre id="ordersRaw">—</pre></details>
     </section>
@@ -228,7 +239,7 @@ label{font-weight:700}
     <section id="tab-catalog" class="card hidden" aria-labelledby="catalogTitle">
       <h2 id="catalogTitle">نشر الكتالوج (باقات وعروض وأكواد)</h2>
       <div class="warn"><strong>تحذير:</strong> النشر بيبدّل الكتالوج عند كل العملاء فورًا. راجع الفحص قبل النشر، وما تنشرش لو ظهر أي خطأ.</div>
-      <p class="muted small">أسعار الكتالوج دي هي السعر النهائي اللي العميل يدفعه: أسعار شاملة الضريبة المظبوطة وبعدها خصم JO Data الآمن المكتوب برقمه في كل كارت، وهو دايمًا أقل من عمولتك حوالي 0.6% من الإجمالي (لحد 0.5 جنيه للصغيرة أقل من 100، ولحد 0.75 للمتوسطة من 100 لأقل من 200، ولحد 1 للكبيرة 200 أو أكتر)، فمكسب كل طلب موجب. الخدمات عليها رسم خدمة معلن 0.5 جنيه والتنفيذ بالمبلغ الكامل. ما تزودش ضريبة أو زيادة تاني فوقها وما تخصمش الخصم مرتين؛ لو سعر الشركة اتغير، احسب ضريبته الصح الأول (شحن مسبق: الصافي ÷ 0.70، فاتورة: ×1.08×1.14، خط داتا اتصالات: الصافي ÷ 0.70، منزلي: ×1.14، فكة/شحن رصيد: بسعره الشامل) وقرّب لأقرب نص جنيه لفوق، وبعدين انقص الخصم الآمن (أقل من 0.6% من الإجمالي، مقرب لتحت لأقرب 5 قروش) واكتب الناتج.</p>
+      <p class="muted small">أسعار الكتالوج دي هي السعر النهائي اللي العميل يدفعه: أسعار شاملة الضريبة المظبوطة وبعدها خصم JO Data الآمن المكتوب برقمه في كل كارت، وهو دايمًا أقل من عمولتك حوالي 0.6% من الإجمالي (لحد 0.5 جنيه للصغيرة أقل من 100، ولحد 0.75 للمتوسطة من 100 لأقل من 200، ولحد 1 للكبيرة 200 أو أكتر)، فمكسب كل طلب موجب. الخدمات عليها رسم خدمة معلن 0.5 جنيه والتنفيذ بالمبلغ الكامل. وكروت حكاية ميني وكروت فكة وأجدع شحنة (WE) سعرها في الكتالوج شامل أصلًا إضافة معلنة 2.5 جنيه فوق النهائي بعد الخصم. ما تزودش ضريبة أو زيادة تاني فوقها وما تخصمش الخصم مرتين؛ لو سعر الشركة اتغير، احسب ضريبته الصح الأول (شحن مسبق: الصافي ÷ 0.70، فاتورة: ×1.08×1.14، خط داتا اتصالات: الصافي ÷ 0.70، منزلي: ×1.14، فكة/شحن رصيد: بسعره الشامل) وقرّب لأقرب نص جنيه لفوق، وبعدين انقص الخصم الآمن (أقل من 0.6% من الإجمالي، مقرب لتحت لأقرب 5 قروش) واكتب الناتج.</p>
       <p class="muted small" id="catalogMeta">لسه ما اتحمّلش الكتالوج الحالي.</p>
       <textarea id="cat" spellcheck="false" aria-label="JSON الكتالوج"></textarea>
       <div class="row" style="margin-top:10px">
@@ -255,9 +266,9 @@ label{font-weight:700}
 <script>
 'use strict';
 /* ===== الحالة: التوكن في ذاكرة الصفحة فقط، ولا يُخزَّن في المتصفح إطلاقًا ===== */
-var state={token:'',orders:[],redemptions:[],accounts:[],pendingRegistrations:[],busy:false,catalogDirty:false,orderFilter:'all',redFilter:'all',accFilter:'all'};
+var state={token:'',orders:[],redemptions:[],accounts:[],pendingRegistrations:[],autoApproval:null,busy:false,catalogDirty:false,orderFilter:'all',redFilter:'all',accFilter:'all'};
 var CARRIERS={vodafone:'فودافون',etisalat:'اتصالات',orange:'أورانج',we:'WE'};
-var STATUS={pending:'معلق ⏳',confirmed:'مؤكد ✅',approved:'معتمد ✅',done:'تم التنفيذ ✔️',cancelled:'ملغي ❌',rejected:'مرفوض ❌'};
+var STATUS={pending:'معلق ⏳',confirmed:'تمت الموافقة — جاري التنفيذ ✅',approved:'تمت الموافقة — جاري التنفيذ ✅',done:'تم التنفيذ ✔️',cancelled:'ملغي ❌',rejected:'مرفوض ❌'};
 
 function $(id){return document.getElementById(id);}
 function el(tag,cls,text){var n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=String(text);return n;}
@@ -359,7 +370,10 @@ function loadAll(silent){
     if(!r1.ok)return [r1];
     return api('/api/redemptions').then(function(r2){
       if(!r2.ok)return [r1,r2];
-      return api('/api/accounts').then(function(r3){return [r1,r2,r3];});
+      return api('/api/accounts').then(function(r3){
+        if(!r3.ok)return [r1,r2,r3];
+        return api('/api/owner/auto-approval').then(function(r4){return [r1,r2,r3,r4];});
+      });
     });
   }).then(function(rs){
     var bad=rs.filter(function(r){return !r.ok;})[0];
@@ -379,6 +393,7 @@ function loadAll(silent){
     state.pendingRegistrations=Array.isArray(rs[2].data.pendingRegistrations)?rs[2].data.pendingRegistrations:[];
     state.telegramVerificationAvailable=rs[2].data.telegramVerificationAvailable===true;
     state.telegramBotUsers=(rs[2].data.telegramBotUsers&&typeof rs[2].data.telegramBotUsers==='object')?rs[2].data.telegramBotUsers:null;
+    state.autoApproval=(rs[3]&&rs[3].data.autoApproval&&typeof rs[3].data.autoApproval==='object')?rs[3].data.autoApproval:null;
     $('ordersRaw').textContent=JSON.stringify(rs[0].data,null,2);
     $('redsRaw').textContent=JSON.stringify(rs[1].data,null,2);
     $('accountsRaw').textContent=JSON.stringify(rs[2].data,null,2);
@@ -388,7 +403,25 @@ function loadAll(silent){
     return true;
   });
 }
-function renderAll(){renderSummary();renderOrders();renderReds();renderFreeVerifications();renderAccounts();}
+function renderAutoApproval(){
+  var a=state.autoApproval,stateEl=$('autoApprovalState'),btn=$('autoApprovalToggle'),audit=$('autoApprovalAudit');
+  if(!stateEl||!btn)return;
+  if(!a){stateEl.textContent='غير متاحة في نسخة السيرفر دي';stateEl.className='status pending';btn.disabled=true;return;}
+  stateEl.textContent=a.enabled?'شغالة ✅':'موقوفة ⏸️';
+  stateEl.className='status '+(a.enabled?'confirmed':'pending');
+  btn.textContent=a.enabled?'إيقاف الموافقة التلقائية':'تشغيل الموافقة التلقائية';
+  btn.className=a.enabled?'danger':'ok';
+  var last=Array.isArray(a.audit)&&a.audit.length?a.audit[0]:null;
+  if(audit)audit.textContent=last
+    ?'آخر موافقة تلقائية: '+fmtTime(last.at)+' — طلب '+last.orderId+' — '+(last.reason==='coins_held'?'كوينز محجوزة':'تأكيد دفع رسمي')
+    :'آخر موافقة تلقائية: لسه مفيش.';
+  var txt=$('autoApprovalText');
+  if(txt)txt.textContent='طلبات الكوينز المحجوزة فعليًا '+(a.enabled?'تدخل التنفيذ تلقائيًا دلوقتي.':'منتظرة موافقتك لأن المفتاح موقوف.')
+    +' طلبات التحويل النقدي والخدمات وشراء الكوينز لا تُعتمد تلقائيًا إلا بعد تأكيد دفع رسمي'
+    +(a.paymentConfirmationConfigured?' (بوابة التأكيد مهيأة).':' (بوابة التأكيد لسه مش مربوطة).')
+    +' التنفيذ الفعلي يظل يدويًا حتى ربط الموزع.';
+}
+function renderAll(){renderSummary();renderAutoApproval();renderOrders();renderReds();renderFreeVerifications();renderAccounts();}
 function setBadge(id,n){var b=$(id);b.textContent=n;b.classList.toggle('hidden',!n);}
 function renderSummary(){
   var po=state.orders.filter(function(o){return o.status==='pending';}).length;
@@ -429,6 +462,23 @@ function matchesSearch(q,item){
     item.refCode,item.referralCode,carrierKey,CARRIERS[carrierKey]
   ].some(function(v){return String(v||'').toLowerCase().indexOf(q)>=0;});
 }
+
+$('autoApprovalToggle').addEventListener('click',function(){
+  if(!state.autoApproval)return;
+  var next=!state.autoApproval.enabled;
+  confirmAction(next?'تشغيل الموافقة التلقائية':'إيقاف الموافقة التلقائية',[
+    next?'طلبات الكوينز الجديدة المحجوزة فعليًا هتدخل التنفيذ تلقائيًا.':'طلبات الكوينز الجديدة هتفضل منتظرة موافقتك يدويًا.',
+    'طلبات التحويل النقدي مش هتتعتمد تلقائيًا من غير تأكيد دفع رسمي، والتنفيذ الفعلي يدوي حتى ربط الموزع.'
+  ],next?'أيوه، شغّلها':'أيوه، وقّفها',!next).then(function(yes){
+    if(!yes)return;
+    return runAction(function(){
+      return api('/api/owner/auto-approval',{method:'PUT',body:{enabled:next}}).then(function(res){
+        if(res.ok){toast(next?'الموافقة التلقائية اشتغلت ✅':'الموافقة التلقائية وقفت ⏸️','ok');return loadAll(true);}
+        toast(errText(res,'إعداد الموافقة التلقائية'),'err');return loadAll(true);
+      });
+    });
+  });
+});
 
 /* ===== الطلبات ===== */
 function orderSummaryLines(o,verb,next){
@@ -489,6 +539,8 @@ function renderOrders(){
     if(o.note)field(g,'ملاحظة العميل',o.note);
     if(o.gift)field(g,'هدية','لـ'+(o.giftName||'—')+(o.payerPhone?' — من حساب '+o.payerPhone:'')+(o.giftMessage?' — '+o.giftMessage:''));
     if(o.payerPhone&&o.payerPhone!==o.phone)field(g,'حساب الدافع',o.payerPhone);
+    if(o.autoApprovedAt)field(g,'الموافقة','تلقائية ✅ '+(o.autoApprovalReason==='coins_held'?'بعد حجز الكوينز':'بعد تأكيد دفع رسمي')+' — '+fmtTime(o.autoApprovedAt));
+    if(o.paymentConfirmedAt)field(g,'تأكيد الدفع','رسمي ✅ '+(o.paymentProvider||'')+' — '+fmtTime(o.paymentConfirmedAt));
     field(g,'وقت الطلب',fmtTime(o.createdAt));
     field(g,'كود التتبع',o.id,'code');
     card.appendChild(g);
@@ -547,6 +599,7 @@ function renderReds(){
     field(g,'شركة الشحن',CARRIERS[String(r.carrier||r.carrierId||'').toLowerCase()]||r.carrier||r.carrierId||'مش مسجلة (طلب قديم)');
     field(g,'الكوينز',(r.coins||0)+' كوينز');
     field(g,'المبلغ',money(r.egp));
+    if(r.autoApprovedAt)field(g,'الموافقة','تلقائية ✅ بعد حجز الكوينز — '+fmtTime(r.autoApprovedAt));
     field(g,'وقت الطلب',fmtTime(r.createdAt));
     field(g,'الكود',r.id,'code');
     card.appendChild(g);

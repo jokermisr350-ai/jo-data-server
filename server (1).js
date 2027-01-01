@@ -30,6 +30,10 @@
 //     WHATSAPP_OTP_TEMPLATE_LANGUAGE (افتراضي ar)، WHATSAPP_GRAPH_API_VERSION،
 //     WHATSAPP_OTP_DAILY_CAP (سقف إرسال يومي لكل العملاء ضد التكلفة/الإغراق).
 //     من غير الضبط الكامل تظل الخدمة مقفولة ولا يُرسل أي كود ولا يظهر للعميل وعد كاذب.
+//   PAYMENT_CONFIRMATION_ENABLED=true + PAYMENT_CONFIRMATION_SECRET (32+ حرفًا):
+//     نقطة تأكيد دفع رسمية مستقبلية لبوابة دفع فقط، مقفولة افتراضيًا.
+//     التوقيع HMAC-SHA256 على جسم JSON الخام في X-JO-Data-Payment-Signature.
+//     من غير التفعيل والسر لا يُعتمد أي طلب نقدي تلقائيًا أبدًا.
 //   إثبات مجاني بديل: العميل نفسه يبعت رسالة واتساب جاهزة فيها كود قصير
 //     إلى رقم الدعم الثابت 01122164070، والمالك يوافق من اللوحة بعد مطابقة
 //     رقم المرسل والكود. لا تكلفة إرسال على محمد ولا أتمتة واتساب غير رسمية.
@@ -152,8 +156,13 @@ const CATALOG_SEED_FILE=process.env.CATALOG_SEED_FILE||path.join(__dirname,'cata
 // آلية الإصدار الثابتة: مع كل نسخة جديدة استبدل jo-data.apk وحدّث الرقمين دول
 // في نفس الـCommit/الرفع؛ بعد نشر Railway تُعلن تلقائيًا من /api/app-version
 // برابط الدومين، وتعرضها لوحة المالك للقراءة فقط من غير حفظ يدوي.
-const HOSTED_APK_VERSION_CODE=74;
-const HOSTED_APK_VERSION_NAME='8.3';
+const HOSTED_APK_VERSION_CODE=77;
+const HOSTED_APK_VERSION_NAME='8.6';
+// تأكيد دفع رسمي مستقبلي: مقفول افتراضيًا، ولا يعمل إلا بتفعيل صريح وسر طويل
+// من متغيرات البيئة. ادعاء العميل أو سكرين شوت لا يمر من هنا أبدًا.
+const PAYMENT_CONFIRMATION_SECRET=String(process.env.PAYMENT_CONFIRMATION_SECRET||'');
+const PAYMENT_CONFIRMATION_ENABLED=process.env.PAYMENT_CONFIRMATION_ENABLED==='true'&&PAYMENT_CONFIRMATION_SECRET.length>=32;
+const PAYMENT_CONFIRMATION_TTL_MS=7*24*60*60*1000;
 const HOSTED_APK_PATHS=[path.join(__dirname,'jo-data.apk'),path.join(__dirname,'public','jo-data.apk')];
 function hostedApkFile(){return HOSTED_APK_PATHS.find(f=>{try{return fs.statSync(f).isFile();}catch(e){return false;}})||'';}
 const CORS_ALLOWED_ORIGINS=String(process.env.CORS_ALLOWED_ORIGINS||'').split(',').map(s=>s.trim()).filter(Boolean);
@@ -182,11 +191,14 @@ const CARRIER_KEYS=['vodafone','etisalat','orange','we'];
 // شحن/شراء الكوينز من التطبيق: باقات ثابتة فقط، والسعر دائمًا من السيرفر (20 كوينز = 1 جنيه).
 const COIN_TOPUP_PACKS=[200,500,1000,2000,4000];
 // نظام الربح الآمن + خصم JO Data (قرار محمد 2027-01-01): أسعار الباقات
-// في كتالوج 18 نهائية بعد خصم دايمًا أقل من عمولة الموزع حوالي 0.6% من
+// في كتالوج 19 نهائية بعد خصم دايمًا أقل من عمولة الموزع حوالي 0.6% من
 // الإجمالي شامل الضريبة (مقرب لتحت لأقرب 5 قروش، وبحد أقصى 0.5 للصغيرة
 // أقل من 100 و0.75 للمتوسطة و1 للكبيرة 200+)، فمكسب كل باقة موجب ومحمد
 // مش بيدفع من جيبه. الخدمات عمولتها مش مؤكدة، فعليها رسم خدمة معلن
-// 0.5 جنيه فوق مبلغ الشحن/الفاتورة والتنفيذ بالمبلغ الكامل. الكوينز
+// 0.5 جنيه فوق مبلغ الشحن/الفاتورة والتنفيذ بالمبلغ الكامل. وكروت
+// حكاية ميني وكروت فكة (ومعاها أجدع شحنة بتاعة WE) عليها إضافة سعر
+// معلنة 2.5 جنيه فوق النهائي، محسوبة أصلًا جوه سعر الكتالوج ومكتوبة
+// في تفاصيل الكارت، فالسيرفر ما بيزودهاش تاني عند الطلب/الكوينز. الكوينز
 // بقيمتها الدقيقة 20 = جنيه، وطلب الكوينز على النهائي من غير خصم تاني.
 const UTILITY_SERVICE_FEE=0.5;
 // مبلغ خدمة صحيح بقرشين: مقارنة بتسامح صغير ضد خطأ الفاصلة العائمة
@@ -246,7 +258,7 @@ function rollbackToLastPersisted(){
   try{
     db=JSON.parse(lastPersistedDbJson);
     for(const field of ['accounts','activityTransactions','idempotency','welcomeGiftDevices',
-      'phoneOtps','phoneVerificationRequests','telegramVerifications','telegramBotUsers','pendingRegistrations','paidOrderConfirmations'])
+      'phoneOtps','phoneVerificationRequests','telegramVerifications','telegramBotUsers','pendingRegistrations','paidOrderConfirmations','paymentConfirmations'])
       db[field]=nullProtoMap(db[field]);
     db.presence={};
     return true;
@@ -326,6 +338,20 @@ function publicOrder(o){
   delete copy.telegramNotified;
   delete copy.baseAmount;
   delete copy.markupAmount;
+  delete copy.autoApprovedAt;
+  delete copy.autoApprovalReason;
+  delete copy.autoApprovalSource;
+  delete copy.paymentConfirmedAt;
+  delete copy.paymentProvider;
+  delete copy.paymentEventId;
+  delete copy.paymentConfirmationExpiresAt;
+  return copy;
+}
+function publicRedemption(r){
+  if(!isPlainObject(r))return r;
+  const copy=Object.assign({},r);
+  delete copy.telegramNotified;delete copy.autoApprovedAt;
+  delete copy.autoApprovalReason;delete copy.autoApprovalSource;
   return copy;
 }
 function hasDangerousKey(value,depth){
@@ -526,7 +552,7 @@ function emptyCatalog(){
 function freshDb(catalog){
   return {catalog:catalog||emptyCatalog(),accounts:Object.create(null),orders:[],redemptions:[],
     presence:{},activityTransactions:Object.create(null),idempotency:Object.create(null),
-    welcomeGiftDevices:Object.create(null),phoneOtps:Object.create(null),phoneVerificationRequests:Object.create(null),telegramVerifications:Object.create(null),telegramLinks:Object.create(null),telegramBotUsers:Object.create(null),telegramBotCounterStartedAt:0,pendingRegistrations:Object.create(null),paidOrderConfirmations:Object.create(null),catalogBackup:null,
+    welcomeGiftDevices:Object.create(null),phoneOtps:Object.create(null),phoneVerificationRequests:Object.create(null),telegramVerifications:Object.create(null),telegramLinks:Object.create(null),telegramBotUsers:Object.create(null),telegramBotCounterStartedAt:0,pendingRegistrations:Object.create(null),paidOrderConfirmations:Object.create(null),paymentConfirmations:Object.create(null),ownerSettings:{autoApprovalEnabled:true},autoApprovalAudit:[],catalogBackup:null,
     appUpdate:{latestVersionCode:0,latestVersionName:'',downloadUrl:''}};
 }
 function tryLoadJsonFile(file){
@@ -595,6 +621,10 @@ db.telegramBotUsers=nullProtoMap(db.telegramBotUsers);
 if(!Number.isFinite(Number(db.telegramBotCounterStartedAt))||Number(db.telegramBotCounterStartedAt)<0)db.telegramBotCounterStartedAt=0;
 db.pendingRegistrations=nullProtoMap(db.pendingRegistrations);
 db.paidOrderConfirmations=nullProtoMap(db.paidOrderConfirmations);
+db.paymentConfirmations=nullProtoMap(db.paymentConfirmations);
+if(!isPlainObject(db.ownerSettings))db.ownerSettings={autoApprovalEnabled:true};
+if(typeof db.ownerSettings.autoApprovalEnabled!=='boolean')db.ownerSettings.autoApprovalEnabled=true;
+db.autoApprovalAudit=Array.isArray(db.autoApprovalAudit)?db.autoApprovalAudit:[];
 if(!isPlainObject(db.catalogBackup)||!isPlainObject(db.catalogBackup.catalog))db.catalogBackup=null;
 db.appUpdate=normalizeAppUpdate(db.appUpdate);
 // بيانات مشوهة الشكل (JSON سليم لكن قيم null/نصوص مكان كائنات) لا توقّع السيرفر:
@@ -631,7 +661,7 @@ db.appUpdate=normalizeAppUpdate(db.appUpdate);
   });
   db.orders=cleanList(db.orders,false);
   db.redemptions=cleanList(db.redemptions,true);
-  for(const field of ['activityTransactions','idempotency','welcomeGiftDevices','phoneOtps','phoneVerificationRequests','pendingRegistrations','paidOrderConfirmations']){
+  for(const field of ['activityTransactions','idempotency','welcomeGiftDevices','phoneOtps','phoneVerificationRequests','pendingRegistrations','paidOrderConfirmations','paymentConfirmations']){
     const clean=Object.create(null);
     for(const [k,v] of Object.entries(db[field]))if(isPlainObject(v))clean[k]=v;
     db[field]=clean;
@@ -644,6 +674,23 @@ db.appUpdate=normalizeAppUpdate(db.appUpdate);
         confirmedAt:typeof v.confirmedAt==='string'?v.confirmedAt:''};
     }
     db.paidOrderConfirmations=cleanPaid;
+  }
+  {
+    const cleanPayments=Object.create(null);
+    for(const [key,v] of Object.entries(db.paymentConfirmations)){
+      if(!/^[A-Za-z0-9._:-]{8,128}$/.test(key)||!isPlainObject(v)||typeof v.orderId!=='string'||!v.orderId)continue;
+      cleanPayments[key]={eventId:key,orderId:v.orderId.slice(0,64),
+        amountPiasters:Math.max(0,Math.floor(Number(v.amountPiasters)||0)),currency:'EGP',
+        provider:typeof v.provider==='string'?v.provider.slice(0,40):'',
+        confirmedAt:typeof v.confirmedAt==='string'?v.confirmedAt:'',
+        autoApproved:v.autoApproved===true};
+    }
+    db.paymentConfirmations=cleanPayments;
+    db.autoApprovalAudit=db.autoApprovalAudit.filter(v=>isPlainObject(v)&&typeof v.orderId==='string'&&v.orderId)
+      .slice(-500).map(v=>({at:typeof v.at==='string'?v.at:'',orderId:v.orderId.slice(0,64),
+        orderType:typeof v.orderType==='string'?v.orderType.slice(0,40):'order',
+        reason:typeof v.reason==='string'?v.reason.slice(0,80):'',
+        source:typeof v.source==='string'?v.source.slice(0,40):''}));
   }
   for(const o of db.orders){
     const payer=normalizePhone(o.payerPhone)||normalizePhone(o.accountPhone)||'';
@@ -1088,6 +1135,25 @@ function body(req,limit){
     req.on('aborted',()=>finish(reject,httpError(400,'request aborted')));
   });
 }
+// جسم خام + JSON لنقطة تأكيد الدفع: التوقيع على البايتات كما وصلت بالضبط.
+function rawBodyJson(req,limit){
+  return new Promise((resolve,reject)=>{
+    const max=limit||64*1024;const chunks=[];let total=0,tooLarge=false,settled=false;
+    const finish=(fn,value)=>{if(!settled){settled=true;fn(value);}};
+    req.on('data',chunk=>{total+=chunk.length;
+      if(total>max){tooLarge=true;chunks.length=0;
+        if(total>max+10*1024*1024){finish(reject,httpError(413,'request body too large'));req.destroy();}return;}
+      chunks.push(chunk);});
+    req.on('end',()=>{if(tooLarge)return finish(reject,httpError(413,'request body too large'));
+      const raw=Buffer.concat(chunks);const text=raw.toString('utf8');
+      if(!text.trim())return finish(resolve,{raw,parsed:{}});
+      let parsed;try{parsed=JSON.parse(text);}catch(e){return finish(reject,httpError(400,'invalid json'));}
+      if(!isPlainObject(parsed))return finish(reject,httpError(400,'json object required'));
+      finish(resolve,{raw,parsed});});
+    req.on('error',()=>finish(reject,httpError(400,'request body error')));
+    req.on('aborted',()=>finish(reject,httpError(400,'request aborted')));
+  });
+}
 // مقارنة آمنة زمنيًا: نهشّم الطرفين أولًا فتتساوى الأطوال دائمًا ولا يتسرب طول السر.
 function safeEqual(a,b){
   const x=crypto.createHash('sha256').update(String(a||'')).digest();
@@ -1367,14 +1433,17 @@ function linkTelegramAccount(account,deviceId,userId,chatId){
   return true;
 }
 function deleteTelegramLinkForPhone(phone){delete db.telegramLinks[normalizePhone(phone)];}
-const TELEGRAM_ORDER_STATUS_AR={pending:'قيد مراجعة الدفع ⏳',confirmed:'تم تأكيد الطلب ✅',
+const TELEGRAM_ORDER_STATUS_AR={pending:'قيد مراجعة الدفع ⏳',confirmed:'تمت الموافقة وجاري التنفيذ ✅',
   approved:'تمت الموافقة وجاري التنفيذ ✅',done:'تم التنفيذ 🎉',rejected:'تم رفض الطلب ❌',cancelled:'تم إلغاء الطلب ❌'};
 function telegramOrderMessage(item,isRedemption){
-  const status=TELEGRAM_ORDER_STATUS_AR[item.status]||item.status;
+  const status=item.status==='pending'&&(isRedemption||item.payWith==='coins')?'قيد المراجعة ⏳':(TELEGRAM_ORDER_STATUS_AR[item.status]||item.status);
   const title=isRedemption?'طلب استبدال الكوينز':'طلبك في JO Data';
   const detail=isRedemption?'استبدال كوينز برصيد':String(item.bundle||item.serviceName||'طلب JO Data').slice(0,160);
   let extra='';
-  if(item.status==='pending')extra=isRedemption?'\nهنبعتلك تحديث هنا أول ما الحالة تتغير.':'\nالتنفيذ بعد التأكد إن التحويل وصل، وهنبعتلك تحديث هنا أول ما الحالة تتغير.';
+  if(item.status==='pending')extra=(isRedemption||item.payWith==='coins')
+    ?'\nالكوينز محجوزة، وهنبعتلك تحديث هنا أول ما الحالة تتغير.'
+    :'\nطلب التحويل منتظر تأكيد وصول المبلغ، وهنبعتلك تحديث هنا أول ما الحالة تتغير.';
+  else if(item.status==='confirmed'||item.status==='approved')extra='\nطلبك دخل التنفيذ، وهنبعتلك تحديث هنا أول ما يكتمل.';
   else if(item.status==='rejected'||item.status==='cancelled')extra='\nلو كنت حوّلت فعلًا، كلّمنا واتساب بكود التتبع عشان نراجع التحويل.';
   return 'JO Data 👑\n'+title+'\n'+detail+'\n\nهذا كود تتبع الطلب\n'+item.id+'\n\nحالة الطلب: '+status+extra;
 }
@@ -2086,6 +2155,48 @@ function validCoinTopupOrder(o){
   return !!o&&o.type==='coin-topup'&&o.payWith==='cash'&&COIN_TOPUP_PACKS.includes(o.packCoins)&&
     Number(o.price)===o.packCoins/20;
 }
+// ---------- الموافقة التلقائية الآمنة ----------
+// الكوينز المحجوزة فعليًا من حساب موثق على جهازه تُعتمد فورًا لدخول التنفيذ.
+// النقدي لا يُعتمد إلا بتأكيد دفع رسمي موقّع من بوابة مستقبلية. التنفيذ الفعلي
+// نفسه يظل يدويًا حتى ربط الموزع، فلا ادعاء اكتمال شحن هنا.
+function autoApprovalEnabled(){return !isPlainObject(db.ownerSettings)||db.ownerSettings.autoApprovalEnabled!==false;}
+function recordAutoApprovalAudit(item,orderType,reason,source){
+  if(!Array.isArray(db.autoApprovalAudit))db.autoApprovalAudit=[];
+  db.autoApprovalAudit.push({at:new Date().toISOString(),orderId:item.id,orderType,
+    reason:String(reason||'').slice(0,80),source:String(source||'').slice(0,40)});
+  if(db.autoApprovalAudit.length>500)db.autoApprovalAudit=db.autoApprovalAudit.slice(-500);
+}
+function creditCoinTopupOnce(o){
+  if(!validCoinTopupOrder(o)||o.coinTopupCredited||o.coinTopupReversed)return false;
+  const acc=findAccount(o.phone);if(!acc)return false;
+  ensureAccountFields(acc);
+  acc.coins+=o.packCoins;acc.purchasedCoins=(acc.purchasedCoins||0)+o.packCoins;
+  o.coinTopupCredited=true;o.coinTopupCreditedCoins=o.packCoins;
+  o.coinTopupCreditedAt=new Date().toISOString();return true;
+}
+function autoApproveOrder(o,reason,source){
+  if(!autoApprovalEnabled()||!isPlainObject(o)||o.status!=='pending')return false;
+  if(o.type==='coin-topup'&&!validCoinTopupOrder(o))return false;
+  if(o.type==='coin-topup'&&!findAccount(o.phone))return false;
+  o.status='confirmed';o.updatedAt=new Date().toISOString();
+  o.autoApprovedAt=o.updatedAt;o.autoApprovalReason=reason;o.autoApprovalSource=source;
+  if(o.type==='coin-topup')creditCoinTopupOnce(o);
+  recordAutoApprovalAudit(o,o.type||'bundle',reason,source);
+  if(qualifyingPaidOrder(o,normalizePhone(o.phone))){
+    refreshPaidOrderFlagForPhone(o.phone);
+    const acc=findAccount(o.phone);
+    if(acc){ensureAccountFields(acc);tryUnlockReferral(acc);}
+  }
+  return true;
+}
+function autoApproveRedemption(r){
+  if(!autoApprovalEnabled()||!isPlainObject(r)||r.status!=='pending')return false;
+  r.status='approved';r.updatedAt=new Date().toISOString();
+  r.autoApprovedAt=r.updatedAt;r.autoApprovalReason='coins_held';r.autoApprovalSource='coins';
+  recordAutoApprovalAudit(r,'redemption','coins_held','coins');
+  return true;
+}
+function paymentExpiryFromNow(){return new Date(Date.now()+PAYMENT_CONFIRMATION_TTL_MS).toISOString();}
 function escapeHtml(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
 function rawQuery(req){const i=String(req.url||'').indexOf('?');return i===-1?'':String(req.url).slice(i+1);}
 function isIntegerString(s){return /^-?\d+$/.test(String(s||'').trim());}
@@ -2403,6 +2514,71 @@ const server=http.createServer(async(req,res)=>{
       db.appUpdate={latestVersionCode:code,latestVersionName:name,downloadUrl:validHttpsUrl(url)};
       save();
       return send(req,res,200,{ok:true,appUpdate:publicAppUpdate(req),source:appUpdateSource(req)});
+    }
+    // مفتاح الموافقة التلقائية: للمالك فقط، ولا يظهر للعملاء في أي رد عام.
+    if(p==='/api/owner/auto-approval'&&req.method==='GET'){
+      if(!(await requireOwner(req,res)))return;
+      return send(req,res,200,{autoApproval:{enabled:autoApprovalEnabled(),
+        paymentConfirmationConfigured:PAYMENT_CONFIRMATION_ENABLED,
+        audit:(db.autoApprovalAudit||[]).slice(-50).reverse()}});
+    }
+    if(p==='/api/owner/auto-approval'&&req.method==='PUT'){
+      if(!(await requireOwner(req,res)))return;
+      const b=await body(req);
+      if(typeof b.enabled!=='boolean')
+        return send(req,res,400,{error:'اختار تشغيل أو إيقاف الموافقة التلقائية',code:'auto_approval_enabled_required'});
+      if(!isPlainObject(db.ownerSettings))db.ownerSettings={};
+      db.ownerSettings.autoApprovalEnabled=b.enabled;save();
+      return send(req,res,200,{ok:true,autoApproval:{enabled:autoApprovalEnabled(),
+        paymentConfirmationConfigured:PAYMENT_CONFIRMATION_ENABLED,
+        audit:(db.autoApprovalAudit||[]).slice(-50).reverse()}});
+    }
+    // تأكيد دفع رسمي مستقبلي من بوابة دفع فقط. مقفول افتراضيًا؛ التوقيع
+    // HMAC-SHA256 على الجسم الخام، والمبلغ والعملة والطلب لازم يطابقوا بالضبط.
+    if(p==='/api/payment-confirmations'&&req.method==='POST'){
+      if(rateLimited(req,'payment-confirmations',300,60*1000))
+        return send(req,res,429,{error:'too many requests'});
+      if(!PAYMENT_CONFIRMATION_ENABLED)
+        return send(req,res,503,{error:'payment confirmation is not enabled',code:'payment_confirmation_disabled'});
+      const {raw,parsed:b}=await rawBodyJson(req);
+      const supplied=String(req.headers['x-jo-data-payment-signature']||'').trim().replace(/^sha256=/i,'').toLowerCase();
+      const expected=crypto.createHmac('sha256',PAYMENT_CONFIRMATION_SECRET).update(raw).digest('hex');
+      if(!/^[0-9a-f]{64}$/.test(supplied)||!crypto.timingSafeEqual(Buffer.from(supplied,'hex'),Buffer.from(expected,'hex')))
+        return send(req,res,403,{error:'invalid payment signature',code:'payment_signature_invalid'});
+      const eventId=typeof b.eventId==='string'?b.eventId.trim():'';
+      const orderId=typeof b.orderId==='string'?b.orderId.trim():'';
+      const provider=typeof b.provider==='string'?b.provider.trim().slice(0,40):'';
+      const amountPiasters=(typeof b.amount==='number'&&Number.isFinite(b.amount)&&Math.abs(b.amount*100-Math.round(b.amount*100))<=1e-6)
+        ?Math.round(b.amount*100):-1;
+      if(!/^[A-Za-z0-9._:-]{8,128}$/.test(eventId)||!/^[A-Za-z0-9-]{3,64}$/.test(orderId)||
+         b.currency!=='EGP'||b.status!=='paid'||amountPiasters<=0||!provider)
+        return send(req,res,400,{error:'invalid payment confirmation',code:'payment_confirmation_invalid'});
+      const previous=db.paymentConfirmations[eventId];
+      if(previous){
+        if(previous.orderId===orderId&&previous.amountPiasters===amountPiasters&&previous.currency==='EGP')
+          return send(req,res,200,{ok:true,duplicate:true,orderId,autoApproved:previous.autoApproved===true});
+        return send(req,res,409,{error:'payment event already used for different details',code:'payment_event_conflict'});
+      }
+      const o=db.orders.find(x=>x.id===orderId);
+      if(!o)return send(req,res,404,{error:'order not found',code:'payment_order_not_found'});
+      if(o.payWith!=='cash')
+        return send(req,res,409,{error:'order is not a cash payment order',code:'payment_order_not_cash'});
+      if(o.status!=='pending')
+        return send(req,res,409,{error:'order is not pending',code:'payment_order_not_pending',status:o.status});
+      const expiresAt=Date.parse(o.paymentConfirmationExpiresAt||'');
+      if(!Number.isFinite(expiresAt)||expiresAt<=Date.now())
+        return send(req,res,409,{error:'payment confirmation window expired',code:'payment_confirmation_expired'});
+      if(amountPiasters!==Math.round(Number(o.price)*100))
+        return send(req,res,409,{error:'payment amount does not match order total',code:'payment_amount_mismatch'});
+      if(o.type==='coin-topup'&&(!validCoinTopupOrder(o)||!findAccount(o.phone)))
+        return send(req,res,409,{error:'coin topup order cannot be credited',code:'coin_topup_invalid_order'});
+      const confirmedAt=new Date().toISOString();
+      o.paymentConfirmedAt=confirmedAt;o.paymentProvider=provider;o.paymentEventId=eventId;
+      const autoApproved=autoApproveOrder(o,'official_payment_confirmed','payment_gateway');
+      db.paymentConfirmations[eventId]={eventId,orderId,amountPiasters,currency:'EGP',provider,
+        confirmedAt,autoApproved};
+      save();notifyTelegramNewOrder(o);
+      return send(req,res,200,{ok:true,duplicate:false,orderId,status:o.status,autoApproved});
     }
     // الكتالوج: باقات + عروض + أكواد — قابل للتحديث من لوحة المالك مع نسخة احتياطية وإمكانية رجوع
     if(p==='/api/catalog'&&req.method==='GET'){
@@ -3534,7 +3710,7 @@ const server=http.createServer(async(req,res)=>{
         customerName:cleanText(b.customerName,80),paymentMethod,note:cleanText(b.note,300),payerPhone:'',
         registered:!!account,accountPhone:account?account.phone:'',
         deviceId:validDeviceId(b.deviceId)||'',ipHash,
-        status:'pending',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
+        status:'pending',paymentConfirmationExpiresAt:paymentExpiryFromNow(),createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
       db.orders.unshift(o);
       idempotencyRecord(idemScope,idemKey,'order',o.id,phone,fingerprint);
       save();notifyTelegramNewOrder(o);
@@ -3597,10 +3773,10 @@ const server=http.createServer(async(req,res)=>{
           customerName:cleanText(b.customerName,80),paymentMethod:cleanText(b.paymentMethod,60),
           note:cleanText(b.note,300),
           registered:true,accountPhone:account.phone,deviceId,
-          status:'pending',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
+          status:'pending',paymentConfirmationExpiresAt:paymentExpiryFromNow(),createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
         db.orders.unshift(o);
         idempotencyRecord(idemScope,idemKey,'order',o.id,phone,'topup:'+packCoins);
-        save();
+        save();notifyTelegramNewOrder(o);
         return send(req,res,201,{order:publicOrder(o)});
       }
       const lookup=lookupOrderBundle(b);
@@ -3673,7 +3849,8 @@ const server=http.createServer(async(req,res)=>{
         note:cleanText(b.note,300),payerPhone:payWith==='coins'?payerPhone:'',
         registered:!!account,accountPhone:account?account.phone:'',
         deviceId:validDeviceId(b.deviceId)||'',ipHash:crypto.createHash('sha256').update(clientIp(req)).digest('hex'),
-        status:'pending',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
+        status:'pending',paymentConfirmationExpiresAt:payWith==='cash'?paymentExpiryFromNow():'',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
+      if(payWith==='coins')autoApproveOrder(o,'coins_held','coins');
       db.orders.unshift(o);
       idempotencyRecord(idemScope,idemKey,'order',o.id,phone,orderFingerprint);
       save();notifyTelegramNewOrder(o);
@@ -3681,7 +3858,7 @@ const server=http.createServer(async(req,res)=>{
     }
     if(p==='/api/orders'&&req.method==='GET'){
       if(!(await requireOwner(req,res)))return;
-      return send(req,res,200,{orders:db.orders.map(o=>{const c=Object.assign({},o);delete c.deviceId;delete c.ipHash;delete c.telegramNotified;return c;})});
+      return send(req,res,200,{orders:db.orders.map(o=>{const c=Object.assign({},o);delete c.deviceId;delete c.ipHash;delete c.telegramNotified;delete c.paymentEventId;return c;})});
     }
     const om=p.match(/^\/api\/orders\/([\w-]+)\/status$/);
     if(om&&req.method==='POST'){
@@ -3760,7 +3937,7 @@ const server=http.createServer(async(req,res)=>{
       }
       save();notifyTelegramNewOrder(o);
       // نفس تنقية قائمة الطلبات: معرّف الجهاز وبصمة الـIP لا يخرجان حتى للمالك.
-      const orderOut=Object.assign({},o);delete orderOut.deviceId;delete orderOut.ipHash;delete orderOut.telegramNotified;
+      const orderOut=Object.assign({},o);delete orderOut.deviceId;delete orderOut.ipHash;delete orderOut.telegramNotified;delete orderOut.paymentEventId;
       return send(req,res,200,{order:orderOut});
     }
     // استبدال الكوينز برصيد: جهاز مسجل + رقم مُثبت + حجز فوري (20 كوينز = 1 جنيه، من 100 كوينز)
@@ -3788,7 +3965,7 @@ const server=http.createServer(async(req,res)=>{
         return send(req,res,409,{error:'نفس مفتاح الاستبدال اتستخدم لطلب مختلف',code:'idempotency_conflict'});
       if(previousIdem){
         const previousRedemption=db.redemptions.find(r=>r.id===previousIdem.refId);
-        if(previousRedemption)return send(req,res,200,{redemption:previousRedemption,balance:a.coins,duplicate:true});
+        if(previousRedemption)return send(req,res,200,{redemption:publicRedemption(previousRedemption),balance:a.coins,duplicate:true});
       }
       if(!isVerified(a))
         return send(req,res,403,{error:'لازم إثبات رقمك الأول قبل استبدال الكوينز',code:'phone_not_verified'});
@@ -3811,10 +3988,11 @@ const server=http.createServer(async(req,res)=>{
       a.coins-=coins;a.earnedCoins-=coins;
       const r={id:newRedemptionId(),phone:a.phone,carrier:redeemCarrier,carrierId:redeemCarrier,coins,egp:coins/20,status:'pending',
         coinsRefunded:false,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
+      autoApproveRedemption(r);
       db.redemptions.unshift(r);
       idempotencyRecord(idemScope,idemKey,'redemption',r.id,a.phone,redeemFingerprint);
       save();notifyTelegramOrder(r,a.phone,true);
-      return send(req,res,201,{redemption:r,balance:a.coins});
+      return send(req,res,201,{redemption:publicRedemption(r),balance:a.coins});
     }
     // إلغاء العميل لاستبدال معلق من جهازه المسجل: رد الكوينز مرة واحدة.
     if(p==='/api/redemptions/cancel'&&req.method==='POST'){
@@ -3831,13 +4009,13 @@ const server=http.createServer(async(req,res)=>{
         return send(req,res,404,{error:'not found'});
       ensureAccountFields(a);
       if(r.status==='cancelled'&&r.coinsRefunded)
-        return send(req,res,200,{ok:true,redemption:r,balance:a.coins,duplicate:true});
+        return send(req,res,200,{ok:true,redemption:publicRedemption(r),balance:a.coins,duplicate:true});
       if(r.status!=='pending')
         return send(req,res,409,{error:'الاستبدال ده مش معلق ومش قابل للإلغاء من التطبيق',code:'redemption_not_pending',status:r.status});
       r.status='cancelled';r.updatedAt=new Date().toISOString();
       if(!r.coinsRefunded){refundEarnedCoins(a,r.coins);r.coinsRefunded=true;}
       save();notifyTelegramOrder(r,a.phone,true);
-      return send(req,res,200,{ok:true,redemption:r,balance:a.coins});
+      return send(req,res,200,{ok:true,redemption:publicRedemption(r),balance:a.coins});
     }
     const rm=p.match(/^\/api\/redeem\/([\w-]+)\/status$/);
     if(rm&&req.method==='POST'){
@@ -3860,7 +4038,8 @@ const server=http.createServer(async(req,res)=>{
         r.coinsRefunded=true;
       }
       save();notifyTelegramOrder(r,r.phone,true);
-      return send(req,res,200,{redemption:r});
+      const redemptionOut=Object.assign({},r);delete redemptionOut.telegramNotified;
+      return send(req,res,200,{redemption:redemptionOut});
     }
     if(p==='/api/redemptions'&&req.method==='GET'){
       if(!(await requireOwner(req,res)))return;

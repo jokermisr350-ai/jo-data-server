@@ -119,8 +119,8 @@ const CATALOG_SEED_FILE=process.env.CATALOG_SEED_FILE||path.join(__dirname,'cata
 // آلية الإصدار الثابتة: مع كل نسخة جديدة استبدل jo-data.apk وحدّث الرقمين دول
 // في نفس الـCommit/الرفع؛ بعد نشر Railway تُعلن تلقائيًا من /api/app-version
 // برابط الدومين، وتعرضها لوحة المالك للقراءة فقط من غير حفظ يدوي.
-const HOSTED_APK_VERSION_CODE=69;
-const HOSTED_APK_VERSION_NAME='7.8';
+const HOSTED_APK_VERSION_CODE=70;
+const HOSTED_APK_VERSION_NAME='7.9';
 const HOSTED_APK_PATHS=[path.join(__dirname,'jo-data.apk'),path.join(__dirname,'public','jo-data.apk')];
 function hostedApkFile(){return HOSTED_APK_PATHS.find(f=>{try{return fs.statSync(f).isFile();}catch(e){return false;}})||'';}
 const CORS_ALLOWED_ORIGINS=String(process.env.CORS_ALLOWED_ORIGINS||'').split(',').map(s=>s.trim()).filter(Boolean);
@@ -149,7 +149,7 @@ const CARRIER_KEYS=['vodafone','etisalat','orange','we'];
 // شحن/شراء الكوينز من التطبيق: باقات ثابتة فقط، والسعر دائمًا من السيرفر (20 كوينز = 1 جنيه).
 const COIN_TOPUP_PACKS=[200,500,1000,2000,4000];
 // نظام الربح الآمن + خصم JO Data (قرار محمد 2027-01-01): أسعار الباقات
-// في كتالوج 17 نهائية بعد خصم دايمًا أقل من عمولة الموزع حوالي 0.6% من
+// في كتالوج 18 نهائية بعد خصم دايمًا أقل من عمولة الموزع حوالي 0.6% من
 // الإجمالي شامل الضريبة (مقرب لتحت لأقرب 5 قروش، وبحد أقصى 0.5 للصغيرة
 // أقل من 100 و0.75 للمتوسطة و1 للكبيرة 200+)، فمكسب كل باقة موجب ومحمد
 // مش بيدفع من جيبه. الخدمات عمولتها مش مؤكدة، فعليها رسم خدمة معلن
@@ -161,7 +161,7 @@ function sellingPrice(baseAmount){
 }
 const DANGEROUS_KEYS=new Set(['__proto__','constructor','prototype']);
 let db;
-let storageStatus='ok'; // ok | recovered-from-backup | quarantined-corrupt-fresh | save-error
+let storageStatus='ok'; // ok | recovered-from-backup | quarantined-corrupt-fresh | save-error | backup-error
 function isPlainObject(v){return !!v&&typeof v==='object'&&!Array.isArray(v);}
 function nullProtoMap(obj){return Object.assign(Object.create(null),isPlainObject(obj)?obj:{});}
 // كتابة ذرية: ملف مؤقت في نفس المجلد ثم rename، مع fsync للملف والمجلد قدر الإمكان.
@@ -186,20 +186,46 @@ function prunePresence(){
 }
 function onlineCount(){prunePresence();return presenceByDevice.size;}
 let lastStorageOkAt=0; // آخر إثبات ناجح أن التخزين يكتب (حفظ أو فحص)
+// آخر حالة اتكتبت فعلًا على القرص. لو كتابة جديدة فشلت نرجع بالذاكرة
+// ليها، فلا يفضل تعديل «ناجح» في الذاكرة وهو مش محفوظ ويضيع أو يتلخبط
+// مع أول حفظ جاي. التعديلات والحفظ متزامنة في كل مسار (لا await بينهما)،
+// فالتراجع لا يمس تعديل طلب تاني شغال في نفس اللحظة.
+let lastPersistedDbJson=null;
+function rollbackToLastPersisted(){
+  if(!lastPersistedDbJson)return false;
+  try{
+    db=JSON.parse(lastPersistedDbJson);
+    for(const field of ['accounts','activityTransactions','idempotency','welcomeGiftDevices',
+      'phoneOtps','phoneVerificationRequests','pendingRegistrations','paidOrderConfirmations'])
+      db[field]=nullProtoMap(db[field]);
+    db.presence={};
+    return true;
+  }catch(e){console.error('CRITICAL: rollback to last persisted state failed:',e);return false;}
+}
 function save(){
   try{
     if(isPlainObject(db))db.presence={}; // الشكل القديم محفوظ في الملف، والقيم الحية في الذاكرة
     const content=JSON.stringify(db,null,2);
     atomicWriteFile(DB_FILE,content);
+    lastPersistedDbJson=content;
     // نسخة احتياطية بعد كل حفظ ناجح: .bak دائمًا آخر حالة سليمة معروفة.
-    try{atomicWriteFile(DB_BAK_FILE,content);}catch(e){console.error('WARNING: backup write failed:',e.message);}
-    if(storageStatus==='save-error')storageStatus='ok';
+    // فشلها لا يوقع الطلب (الأساسي اتحفظ) لكنه يظهر في /api/health
+    // كـbackup-error بدل ok، لحد ما نسخة احتياطية تنجح تاني.
+    let backupOk=true;
+    try{atomicWriteFile(DB_BAK_FILE,content);}
+    catch(e){backupOk=false;console.error('WARNING: backup write failed:',e.message);}
+    if(backupOk){
+      if(storageStatus==='save-error'||storageStatus==='backup-error')storageStatus='ok';
+    }else storageStatus='backup-error';
     lastStorageOkAt=Date.now();
     return true;
   }catch(e){
-    // لا نوقع الطلب ولا نمسح شيئًا؛ نصرخ في اللوج ونظهر الحالة في /api/health.
-    console.error('CRITICAL: data save failed, in-memory state may be lost on restart:',e);
+    // الكتابة الأساسية فشلت: نرجع بالذاكرة لآخر حالة محفوظة فعلًا،
+    // ونصرخ في اللوج ونظهر الحالة في /api/health والطلب ياخد 503.
+    console.error('CRITICAL: data save failed, rolling back in-memory state:',e);
     storageStatus='save-error';
+    lastStorageOkAt=0;
+    rollbackToLastPersisted();
     const err=new Error('storage unavailable');err.statusCode=503;throw err;
   }
 }
@@ -227,7 +253,7 @@ function storageReady(){
     const err=new Error('storage unavailable');err.statusCode=503;throw err;
   }
   lastStorageOkAt=Date.now();
-  if(storageStatus==='save-error')return save();
+  if(storageStatus==='save-error'||storageStatus==='backup-error')return save();
   return true;
 }
 // الطلب كما يراه العميل: من غير معرّف الجهاز الداخلي، ومن غير كشف هل الرقم مسجل حساب كوينز
@@ -443,7 +469,7 @@ function emptyCatalog(){
 function freshDb(catalog){
   return {catalog:catalog||emptyCatalog(),accounts:Object.create(null),orders:[],redemptions:[],
     presence:{},activityTransactions:Object.create(null),idempotency:Object.create(null),
-    welcomeGiftDevices:Object.create(null),phoneOtps:Object.create(null),phoneVerificationRequests:Object.create(null),pendingRegistrations:Object.create(null),catalogBackup:null,
+    welcomeGiftDevices:Object.create(null),phoneOtps:Object.create(null),phoneVerificationRequests:Object.create(null),pendingRegistrations:Object.create(null),paidOrderConfirmations:Object.create(null),catalogBackup:null,
     appUpdate:{latestVersionCode:0,latestVersionName:'',downloadUrl:''}};
 }
 function tryLoadJsonFile(file){
@@ -507,6 +533,7 @@ db.welcomeGiftDevices=nullProtoMap(db.welcomeGiftDevices);
 db.phoneOtps=nullProtoMap(db.phoneOtps);
 db.phoneVerificationRequests=nullProtoMap(db.phoneVerificationRequests);
 db.pendingRegistrations=nullProtoMap(db.pendingRegistrations);
+db.paidOrderConfirmations=nullProtoMap(db.paidOrderConfirmations);
 if(!isPlainObject(db.catalogBackup)||!isPlainObject(db.catalogBackup.catalog))db.catalogBackup=null;
 db.appUpdate=normalizeAppUpdate(db.appUpdate);
 // بيانات مشوهة الشكل (JSON سليم لكن قيم null/نصوص مكان كائنات) لا توقّع السيرفر:
@@ -543,10 +570,19 @@ db.appUpdate=normalizeAppUpdate(db.appUpdate);
   });
   db.orders=cleanList(db.orders,false);
   db.redemptions=cleanList(db.redemptions,true);
-  for(const field of ['activityTransactions','idempotency','welcomeGiftDevices','phoneOtps','phoneVerificationRequests','pendingRegistrations']){
+  for(const field of ['activityTransactions','idempotency','welcomeGiftDevices','phoneOtps','phoneVerificationRequests','pendingRegistrations','paidOrderConfirmations']){
     const clean=Object.create(null);
     for(const [k,v] of Object.entries(db[field]))if(isPlainObject(v))clean[k]=v;
     db[field]=clean;
+  }
+  {
+    const cleanPaid=Object.create(null);
+    for(const [key,v] of Object.entries(db.paidOrderConfirmations)){
+      const phone=normalizePhone(v&&v.phone)||normalizePhone(key);
+      if(phone)cleanPaid[phone]={phone,orderId:typeof v.orderId==='string'?v.orderId.slice(0,64):'',
+        confirmedAt:typeof v.confirmedAt==='string'?v.confirmedAt:''};
+    }
+    db.paidOrderConfirmations=cleanPaid;
   }
   for(const o of db.orders){
     const payer=normalizePhone(o.payerPhone)||normalizePhone(o.accountPhone)||'';
@@ -873,6 +909,7 @@ for(const a of Object.values(db.accounts)){
     a.referralPendingRecorded=true;
   }
 }
+try{lastPersistedDbJson=JSON.stringify(db);}catch(e){}
 try{save();}catch(e){console.error('WARNING: initial save failed, storageStatus='+storageStatus);}
 // ---------- HTTP helpers ----------
 function corsHeaders(req){
@@ -1111,6 +1148,8 @@ function adminPendingRegistration(pending){
   return {phone:pending.phone,name:pending.name||'',coins:0,earnedCoins:0,purchasedCoins:0,
     pendingCoins:0,phoneVerified:false,pendingRegistration:true,
     existingAccount:pending.existingAccount===true,
+    existingBoundToOtherDevice:(()=>{const a=findAccount(pending.phone);
+      return !!(a&&a.deviceId&&a.deviceId!==pending.deviceId);})(),
     freeVerification:freeRecord?{code:freeRecord.code,
       createdAt:new Date(freeRecord.createdAt).toISOString(),
       expiresAt:new Date(freeRecord.expiresAt).toISOString()}:null,
@@ -1156,6 +1195,7 @@ function finalizePendingRegistration(pending,method){
   deletePendingRegistrationsForPhone(phone);
   deleteFreeVerificationsForPhone(phone);
   delete db.phoneOtps[phone];
+  applyStoredPaidOrderFlag(acc);
   tryUnlockReferral(acc);tryUnlockReferralsForOwner(acc);
   return {account:acc,referralStatus,isNew};
 }
@@ -1393,15 +1433,50 @@ function tryAttachDeferred(friend){
   if(referralsToday(owner.refCode)>=REFERRAL_DAILY_LIMIT)return false;
   attachReferral(friend,owner);return true;
 }
-// إعادة حساب علم «أول طلب مدفوع مؤكد» بعد إلغاء طلب مؤكد: لو لا طلب مدفوع مؤكد آخر، يُسحب العلم
-// (الكوينز المفتوحة فعلًا لا تُسترد، لكن المعلقة لا تُفتح بسبب طلب أُلغي).
+// علم «أول طلب مدفوع مؤكد» بيتخزن على الرقم نفسه (paidOrderConfirmations)
+// مش على الحساب بس: الصديق ممكن يطلب كاش ويتأكد طلبه قبل ما يسجل أصلًا،
+// فالعلم يفضل محفوظ برقمه ويفتح إحالته بعد التسجيل وإثبات الرقم.
+// طلب شحن كوينز لا يُحسب مدفوعًا إلا لو أكّده المالك وأُضيفت كوينزه فعلًا ولم يُلغَ بعدها.
+function qualifyingPaidOrder(o,phone){
+  return !!o&&normalizePhone(o.phone)===phone&&o.payWith==='cash'&&Number(o.price)>0&&
+    (o.status==='confirmed'||o.status==='done')&&o.gift!==true&&
+    (!normalizePhone(o.payerPhone)||normalizePhone(o.payerPhone)===normalizePhone(o.phone))&&
+    (o.type!=='coin-topup'||(o.coinTopupCredited===true&&o.coinTopupReversed!==true));
+}
+// إعادة حساب العلم من الطلبات بعد تأكيد/إلغاء: لو لا طلب مدفوع مؤكد آخر
+// يُسحب العلم من الرقم والحساب (الكوينز المفتوحة فعلًا لا تُسترد، لكن
+// المعلقة لا تُفتح بسبب طلب أُلغي).
+function refreshPaidOrderFlagForPhone(rawPhone){
+  const phone=normalizePhone(rawPhone);
+  if(!phone)return false;
+  const order=db.orders.find(o=>qualifyingPaidOrder(o,phone));
+  if(order){
+    const previous=db.paidOrderConfirmations[phone];
+    db.paidOrderConfirmations[phone]={phone,orderId:order.id||'',
+      confirmedAt:(previous&&previous.confirmedAt)||new Date().toISOString()};
+  }else delete db.paidOrderConfirmations[phone];
+  const acc=findAccount(phone);
+  if(acc)acc.referralPaidOrderConfirmed=!!order;
+  return !!order;
+}
 function refreshPaidOrderFlag(acc){
   if(!acc)return;
-  // طلب شحن كوينز لا يُحسب مدفوعًا إلا لو أكّده المالك وأُضيفت كوينزه فعلًا ولم يُلغَ بعدها.
-  const has=db.orders.some(o=>o.phone===acc.phone&&o.payWith==='cash'&&Number(o.price)>0&&(o.status==='confirmed'||o.status==='done')&&
-    o.gift!==true&&(!normalizePhone(o.payerPhone)||normalizePhone(o.payerPhone)===normalizePhone(o.phone))&&
-    (o.type!=='coin-topup'||(o.coinTopupCredited===true&&o.coinTopupReversed!==true)));
-  acc.referralPaidOrderConfirmed=has;
+  refreshPaidOrderFlagForPhone(acc.phone);
+}
+// عند إتمام التسجيل بعد الإثبات: العلم المخزن على الرقم (أو طلب مؤكد
+// قديم من قبل تخزين العلم) يتنقل للحساب قبل محاولة فتح الإحالة.
+function applyStoredPaidOrderFlag(acc){
+  if(!acc)return false;
+  const phone=normalizePhone(acc.phone);
+  const stored=!!db.paidOrderConfirmations[phone];
+  const order=db.orders.find(o=>qualifyingPaidOrder(o,phone));
+  if(stored||order){
+    acc.referralPaidOrderConfirmed=true;
+    if(!stored)db.paidOrderConfirmations[phone]={phone,orderId:(order&&order.id)||'',
+      confirmedAt:new Date().toISOString()};
+    return true;
+  }
+  return false;
 }
 // طلب شحن كوينز مخزّن صالح فقط لو باقته من القائمة وسعره سعر السيرفر بالظبط ودفعه كاش.
 function validCoinTopupOrder(o){
@@ -1818,20 +1893,26 @@ const server=http.createServer(async(req,res)=>{
       const existing=findAccount(phone);
       if(existing&&existing.deviceId===deviceId){
         // حساب حالي مربوط بنفس الجهاز (متحقق أو قديم): زي ما هو بالظبط.
+        // معرفة معرّف الجهاز المربوط نفسه هي الإثبات هنا، والرد من غير
+        // حقل existing فلا يتسرب وجود الرقم لأي حد تاني.
         const a=ensureAccountFields(existing);
         let changedExisting=tryAttachDeferred(a);
         changedExisting=tryUnlockReferral(a)||changedExisting;
         changedExisting=tryUnlockReferralsForOwner(a)||changedExisting;
         if(changedExisting)save();
-        return send(req,res,200,{account:publicAccount(a),existing:true});
+        return send(req,res,200,{account:publicAccount(a)});
       }
-      if(existing&&existing.deviceId)
-        return send(req,res,409,{error:'account already registered on another device'});
+      // جهاز مربوط بحساب تاني: الرد ده عن الجهاز اللي العميل باعته بنفسه
+      // (حساب واحد لكل جهاز) وموحّد مهما كان الرقم، فلا يكشف وجود الرقم.
       if(Object.values(db.accounts).some(a=>a.deviceId===deviceId))
         return send(req,res,409,{error:'device already registered'});
-      // جديد أو حساب موجود مفكوك الربط: تسجيل معلق بس، من غير إنشاء
-      // حساب ومن غير ربط جهاز ومن غير حجز الرقم. الربط بعد إثبات
-      // الرقم من واتساب صاحب الرقم نفسه، فمحدش يقدر يحجز رقم غيره.
+      // أي رقم تاني — جديد، أو حساب موجود مفكوك الربط، أو مربوط بجهاز
+      // تاني — بياخد نفس رد التسجيل المعلق بالظبط (202 ونفس الشكل ومن
+      // غير existing)، فالرد لا يكشف هل الرقم مسجل أصلًا. التعارض
+      // الحقيقي (مربوط بجهاز تاني) بيظهر بس بعد إثبات الرقم من واتساب
+      // صاحبه في finalizePendingRegistration، وساعتها المالك يفك الربط.
+      // التسجيل المعلق من غير إنشاء حساب ومن غير ربط جهاز ومن غير حجز
+      // الرقم، فمحدش يقدر يحجز رقم غيره.
       prunePendingRegistrations();
       // جهاز واحد = تسجيل معلق واحد؛ تصحيح الرقم يستبدل المعلّق القديم.
       for(const [key,v] of Object.entries(db.pendingRegistrations))
@@ -1849,14 +1930,17 @@ const server=http.createServer(async(req,res)=>{
       let referralStatus='none';
       if(pending.ref){
         const owner=accountByRef(pending.ref);
-        referralStatus=(!owner||owner.phone===phone||owner.deviceId===deviceId)
-          ?'invalid':'pending_verification';
+        // كود مش موجود أصلًا: invalid واضحة للعميل ولا تكشف رقمًا.
+        // كود موجود (حتى لو إحالة ذاتية): نفس pending_verification،
+        // عشان الرد ما يكشفش إن الكود بتاع الرقم ده؛ والحسم النهائي
+        // للإحالة الذاتية بيحصل بعد الإثبات في finalize.
+        referralStatus=!owner?'invalid':'pending_verification';
         if(referralStatus==='invalid')pending.ref='';
       }
       save();
       return send(req,res,202,{account:publicPendingAccount(pending),
         pendingVerification:true,registrationPending:true,
-        existing:!!existing,referralStatus});
+        referralStatus});
     }
     if(p==='/api/accounts'&&req.method==='GET'){
       if(!(await requireOwner(req,res)))return;
@@ -1975,13 +2059,11 @@ const server=http.createServer(async(req,res)=>{
       const pendings=Object.values(db.pendingRegistrations)
         .filter(v=>isPlainObject(v)&&normalizePhone(v.phone)===phone);
       if(!acc&&!pendings.length)return send(req,res,404,{error:'not found'});
-      if(acc){
-        ensureAccountFields(acc);
-        if(isVerified(acc)&&acc.deviceId){
-          deleteFreeVerificationsForPhone(phone);deletePendingRegistrationsForPhone(phone);save();
-          return send(req,res,200,{ok:true,alreadyVerified:true,account:adminAccount(acc)});
-        }
-      }
+      if(acc)ensureAccountFields(acc);
+      // لا اختصار alreadyVerified قبل مطابقة الكود: تسجيل معلق من جهاز
+      // جديد لرقم مربوط بجهاز تاني (تليفون اتغير) لازم يفضل موجود لحد
+      // ما المالك يطابق رسالة واتساب، وبعدها finalize يوضح التعارض
+      // والمالك يفك ربط الجهاز القديم. مسحه بدري كان هيضيع الطلب.
       pruneFreeVerifications(Date.now());
       const senderPhone=normalizePhone(b.senderPhone);
       const code=String(b.code??'').replace(/[٠-٩]/g,d=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).trim();
@@ -2000,6 +2082,10 @@ const server=http.createServer(async(req,res)=>{
       if(!ownerMatched&&code!==active.code)
         return send(req,res,400,{error:'كود رسالة واتساب مش مطابق لطلب الإثبات',code:'free_verification_code_mismatch'});
       const pending=pendings.find(v=>v.deviceId===active.deviceId)||null;
+      if(!pending&&acc&&isVerified(acc)&&acc.deviceId===active.deviceId){
+        deleteFreeVerificationsForPhone(phone);save();
+        return send(req,res,200,{ok:true,alreadyVerified:true,account:adminAccount(acc)});
+      }
       if(pending){
         const done=finalizePendingRegistration(pending,'whatsapp_free_owner_approved');
         if(done.error)return send(req,res,409,{error:done.error,code:'registration_conflict'});
@@ -2812,19 +2898,17 @@ const server=http.createServer(async(req,res)=>{
       // أول طلب مدفوع مؤكد يفتح الإحالة: كاش فقط، سعره>0، ورقمه هو رقم حساب الصديق نفسه.
       // طلب الدفع بالكوينز لا يُحسب طلبًا مدفوعًا، وطلب لرقم آخر لا يفتح إحالة هذا الحساب.
       // شحن الكوينز يُحسب فقط كطلب مدفوع حقيقي مؤكد أُضيفت كوينزه ولم يُلغَ (لا معلق ولا مرفوض).
-      if((o.status==='confirmed'||o.status==='done')&&o.payWith==='cash'&&Number(o.price)>0&&
-        o.gift!==true&&(!normalizePhone(o.payerPhone)||normalizePhone(o.payerPhone)===normalizePhone(o.phone))&&
-        (!isCoinTopup||(o.coinTopupCredited===true&&o.coinTopupReversed!==true))){
+      if((o.status==='confirmed'||o.status==='done')&&qualifyingPaidOrder(o,normalizePhone(o.phone))){
+        // العلم يتخزن على الرقم حتى لو لسه ما سجلش حساب كوينز، ويفتح
+        // إحالته بعد التسجيل وإثبات الرقم؛ ولو الحساب موجود يفتح دلوقتي.
+        refreshPaidOrderFlagForPhone(o.phone);
         const acc=findAccount(o.phone);
-        if(acc&&normalizePhone(acc.phone)===normalizePhone(o.phone)){
-          ensureAccountFields(acc);
-          acc.referralPaidOrderConfirmed=true;
-          tryUnlockReferral(acc);
-        }
+        if(acc){ensureAccountFields(acc);tryUnlockReferral(acc);}
       }
       if(next==='cancelled'&&was==='confirmed'){
         const acc=findAccount(o.phone);
-        if(acc){ensureAccountFields(acc);refreshPaidOrderFlag(acc);}
+        if(acc)ensureAccountFields(acc);
+        refreshPaidOrderFlagForPhone(o.phone);
       }
       save();
       // نفس تنقية قائمة الطلبات: معرّف الجهاز وبصمة الـIP لا يخرجان حتى للمالك.

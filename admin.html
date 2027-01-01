@@ -296,6 +296,10 @@ function api(path,opts){
   });
 }
 function errText(res,what){
+  if(res.data&&res.data.error==='account already registered on another device')
+    return 'الرقم اتثبت من واتساب صاحبه، بس الحساب لسه مربوط بجهاز تاني. فك ربط الجهاز القديم من قسم إعادة ربط الجهاز، وبعدها خلي العميل يطلب كود إثبات جديد من التطبيق ووافق عليه عشان يتربط بجهازه الجديد.';
+  if(res.data&&res.data.error==='device already registered')
+    return 'الجهاز ده مربوط بحساب تاني، فالتسجيل ما كملش. راجع حسابات العميل قبل أي فك ربط.';
   if(res.data&&typeof res.data.error==='string'&&/[\u0600-\u06FF]/.test(res.data.error))return res.data.error;
   if(res.status===401)return 'كلمة سر المالك غلط أو انتهت — اعمل خروج وادخل تاني.';
   if(res.status===404)return what+' مش موجود على السيرفر (ممكن يكون اتحذف أو المسار لسه ما اتضافش في نسخة السيرفر الحالية).';
@@ -585,7 +589,7 @@ function renderFreeVerifications(){
     var left=el('span');left.appendChild(el('span','phone',a.phone||'—'));
     if(a.name)left.appendChild(document.createTextNode(' — '+a.name));
     head.appendChild(left);
-    head.appendChild(el('span','status pending',a.pendingRegistration?(a.existingAccount?'حساب موجود — هيتربط بجهازه بعد الإثبات ⏳':'تسجيل جديد — هيتنشئ ويتربط بعد الإثبات ⏳'):'مستني مطابقة واتساب ⏳'));
+    head.appendChild(el('span','status pending',a.pendingRegistration?(a.existingBoundToOtherDevice?'حساب موجود مربوط بجهاز تاني — بعد مطابقة الإثبات فك ربط الجهاز القديم الأول ⏳':a.existingAccount?'حساب موجود — هيتربط بجهازه بعد الإثبات ⏳':'تسجيل جديد — هيتنشئ ويتربط بعد الإثبات ⏳'):'مستني مطابقة واتساب ⏳'));
     card.appendChild(head);
     var g=el('div','grid');
     field(g,'كود الإثبات',a.freeVerification.code);

@@ -173,8 +173,8 @@ const CATALOG_SEED_FILE=process.env.CATALOG_SEED_FILE||path.join(__dirname,'cata
 // آلية الإصدار الثابتة: مع كل نسخة جديدة استبدل jo-data.apk وحدّث الرقمين دول
 // في نفس الـCommit/الرفع؛ بعد نشر Railway تُعلن تلقائيًا من /api/app-version
 // برابط الدومين، وتعرضها لوحة المالك للقراءة فقط من غير حفظ يدوي.
-const HOSTED_APK_VERSION_CODE=83;
-const HOSTED_APK_VERSION_NAME='9.2';
+const HOSTED_APK_VERSION_CODE=84;
+const HOSTED_APK_VERSION_NAME='9.3';
 // تأكيد دفع رسمي مستقبلي: مقفول افتراضيًا، ولا يعمل إلا بتفعيل صريح وسر طويل
 // من متغيرات البيئة. ادعاء العميل أو سكرين شوت لا يمر من هنا أبدًا.
 const PAYMENT_CONFIRMATION_SECRET=String(process.env.PAYMENT_CONFIRMATION_SECRET||'');

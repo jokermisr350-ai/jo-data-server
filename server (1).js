@@ -229,7 +229,7 @@ function rollbackToLastPersisted(){
   try{
     db=JSON.parse(lastPersistedDbJson);
     for(const field of ['accounts','activityTransactions','idempotency','welcomeGiftDevices',
-      'phoneOtps','phoneVerificationRequests','telegramVerifications','pendingRegistrations','paidOrderConfirmations'])
+      'phoneOtps','phoneVerificationRequests','telegramVerifications','telegramBotUsers','pendingRegistrations','paidOrderConfirmations'])
       db[field]=nullProtoMap(db[field]);
     db.presence={};
     return true;
@@ -502,7 +502,7 @@ function emptyCatalog(){
 function freshDb(catalog){
   return {catalog:catalog||emptyCatalog(),accounts:Object.create(null),orders:[],redemptions:[],
     presence:{},activityTransactions:Object.create(null),idempotency:Object.create(null),
-    welcomeGiftDevices:Object.create(null),phoneOtps:Object.create(null),phoneVerificationRequests:Object.create(null),telegramVerifications:Object.create(null),pendingRegistrations:Object.create(null),paidOrderConfirmations:Object.create(null),catalogBackup:null,
+    welcomeGiftDevices:Object.create(null),phoneOtps:Object.create(null),phoneVerificationRequests:Object.create(null),telegramVerifications:Object.create(null),telegramBotUsers:Object.create(null),telegramBotCounterStartedAt:0,pendingRegistrations:Object.create(null),paidOrderConfirmations:Object.create(null),catalogBackup:null,
     appUpdate:{latestVersionCode:0,latestVersionName:'',downloadUrl:''}};
 }
 function tryLoadJsonFile(file){
@@ -566,6 +566,8 @@ db.welcomeGiftDevices=nullProtoMap(db.welcomeGiftDevices);
 db.phoneOtps=nullProtoMap(db.phoneOtps);
 db.phoneVerificationRequests=nullProtoMap(db.phoneVerificationRequests);
 db.telegramVerifications=nullProtoMap(db.telegramVerifications);
+db.telegramBotUsers=nullProtoMap(db.telegramBotUsers);
+if(!Number.isFinite(Number(db.telegramBotCounterStartedAt))||Number(db.telegramBotCounterStartedAt)<0)db.telegramBotCounterStartedAt=0;
 db.pendingRegistrations=nullProtoMap(db.pendingRegistrations);
 db.paidOrderConfirmations=nullProtoMap(db.paidOrderConfirmations);
 if(!isPlainObject(db.catalogBackup)||!isPlainObject(db.catalogBackup.catalog))db.catalogBackup=null;
@@ -706,6 +708,24 @@ db.appUpdate=normalizeAppUpdate(db.appUpdate);
         createdAt:Number(v.createdAt)||now,expiresAt,requests,
         telegramUserId:Number.isSafeInteger(Number(v.telegramUserId))?Number(v.telegramUserId):0,
         telegramChatId:Number.isSafeInteger(Number(v.telegramChatId))?Number(v.telegramChatId):0};
+    }
+  }
+  // عدّاد مستخدمي بوت تيليجرام: هاش المعرف بس، من غير اسم أو رقم أو
+  // معرف خام. العدّ يبدأ من أول تشغيل للميزة لأن تيليجرام ما بيديش
+  // إجمالي المستخدمين القدام. أي شكل غريب يتشال والسليم يفضل.
+  {
+    const now=Date.now();
+    for(const [key,v] of Object.entries(db.telegramBotUsers)){
+      if(!/^[a-f0-9]{64}$/.test(key)||!isPlainObject(v)){delete db.telegramBotUsers[key];continue;}
+      const firstSeenAt=Number(v.firstSeenAt)||0;
+      const lastSeenAt=Number(v.lastSeenAt)||0;
+      if(!firstSeenAt||!lastSeenAt||firstSeenAt>now+86400000||lastSeenAt<firstSeenAt){delete db.telegramBotUsers[key];continue;}
+      db.telegramBotUsers[key]={firstSeenAt,lastSeenAt:Math.min(lastSeenAt,now+86400000),
+        interactions:Math.max(1,Math.min(1000000000,Math.floor(Number(v.interactions)||1)))};
+    }
+    if(!db.telegramBotCounterStartedAt){
+      const firsts=Object.values(db.telegramBotUsers).map(v=>v.firstSeenAt);
+      db.telegramBotCounterStartedAt=firsts.length?Math.min(...firsts):now;
     }
   }
   // إعدادات كتالوج محفوظة من قبل قفل الإعدادات: نشيل أي تحويل/خصم مخالف بدل ما يفضل شغال.
@@ -1137,6 +1157,36 @@ function freeVerificationPayload(phone,record){
 // ---------- إثبات تيليجرام التلقائي ----------
 function telegramTokenHash(token){
   return crypto.createHash('sha256').update('jo-data-telegram|'+String(token||'')).digest('hex');
+}
+// عدّاد مستخدمي البوت للمالك بس: كل مستخدم تيليجرام يتحسب مرة واحدة
+// مهما كرر الرسائل أو الأزرار. المعرف الخام ما بيتحفظش ولا بيظهر؛
+// هاش ثابت بس مع أول وآخر ظهور وعدد التفاعلات، من غير أي بيانات
+// شخصية. الحفظ الفوري عند مستخدم جديد بس عشان الإغراق ما يحوّلش كل
+// رسالة لكتابة ملف؛ تحديثات مستخدم قديم بتتحفظ مع أول حفظ جاي.
+function telegramBotUserHash(fromId){
+  return crypto.createHash('sha256').update('jo-data-telegram-bot-user|'+String(fromId)).digest('hex');
+}
+function recordTelegramBotUser(fromId,now){
+  const id=Number(fromId);
+  if(!Number.isSafeInteger(id)||id<=0)return false;
+  const at=Number(now)||Date.now();
+  if(!db.telegramBotCounterStartedAt)db.telegramBotCounterStartedAt=at;
+  const key=telegramBotUserHash(id);
+  const existing=db.telegramBotUsers[key];
+  if(isPlainObject(existing)){
+    existing.lastSeenAt=Math.max(Number(existing.lastSeenAt)||at,at);
+    existing.interactions=Math.min(1000000000,(Math.floor(Number(existing.interactions)||1))+1);
+    return false;
+  }
+  db.telegramBotUsers[key]={firstSeenAt:at,lastSeenAt:at,interactions:1};
+  save();
+  return true;
+}
+function telegramBotUserStats(){
+  const users=Object.values(db.telegramBotUsers).filter(isPlainObject);
+  return {count:users.length,
+    interactions:users.reduce((sum,v)=>sum+(Math.floor(Number(v.interactions)||0)),0),
+    counterStartedAt:db.telegramBotCounterStartedAt?new Date(db.telegramBotCounterStartedAt).toISOString():null};
 }
 function telegramRecords(phone){
   return Object.entries(db.telegramVerifications)
@@ -2327,7 +2377,7 @@ const server=http.createServer(async(req,res)=>{
       prunePendingRegistrations();
       return send(req,res,200,{accounts:Object.values(db.accounts).map(a=>adminAccount(a,statsMap)),
         pendingRegistrations:Object.values(db.pendingRegistrations).map(adminPendingRegistration),
-        duplicateDeviceGroups:duplicateDeviceGroups(),telegramVerificationAvailable:telegramConfigured()});
+        duplicateDeviceGroups:duplicateDeviceGroups(),telegramVerificationAvailable:telegramConfigured(),telegramBotUsers:telegramBotUserStats()});
     }
     if(p==='/api/account'&&req.method==='GET'){
       const phoneParam=u.searchParams.get('phone')||'';
@@ -2513,6 +2563,7 @@ const server=http.createServer(async(req,res)=>{
         const answerCallback=(text)=>cbId?telegramApiCall('answerCallbackQuery',
           {callback_query_id:cbId,text:String(text||'').slice(0,200)}):Promise.resolve(false);
         if(!cbId||!cbFromId||!cbChatId||cbFrom.is_bot===true)return send(req,res,200,{ok:true});
+        recordTelegramBotUser(cbFromId,now);
         const cbLimited=telegramFaqRateLimited(cbChatId,cbFromId);
         if(cbLimited){await answerCallback(TELEGRAM_FAQ_TEXTS.busy);return send(req,res,200,{ok:true});}
         const cbMatch=typeof callback.data==='string'?
@@ -2553,16 +2604,18 @@ const server=http.createServer(async(req,res)=>{
         // الجروبات: مفيش إثبات رقم ولا رد على كلام عام. بس أمر موجه
         // للبوت باسمه يترد عليه بالقائمة/الموضوع، من غير أي بيانات.
         if(startMatch||isPlainObject(message.contact)){
-          if(addressedToUs)await faqReply('verify');
+          if(addressedToUs){recordTelegramBotUser(fromId,now);await faqReply('verify');}
           return send(req,res,200,{ok:true});
         }
         if(!commandMatch||!addressedToUs)return send(req,res,200,{ok:true});
+        recordTelegramBotUser(fromId,now);
         const groupCommand=commandMatch[1].toLowerCase();
         await faqReply(groupCommand==='support'?'support':
           groupCommand==='download'?'download':'menu');
         return send(req,res,200,{ok:true});
       }
       if(addressedToOther)return send(req,res,200,{ok:true});
+      recordTelegramBotUser(fromId,now);
       if(commandMatch&&!startMatch){
         const command=commandMatch[1].toLowerCase();
         await faqReply(command==='support'?'support':

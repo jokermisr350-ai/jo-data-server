@@ -119,8 +119,8 @@ const CATALOG_SEED_FILE=process.env.CATALOG_SEED_FILE||path.join(__dirname,'cata
 // آلية الإصدار الثابتة: مع كل نسخة جديدة استبدل jo-data.apk وحدّث الرقمين دول
 // في نفس الـCommit/الرفع؛ بعد نشر Railway تُعلن تلقائيًا من /api/app-version
 // برابط الدومين، وتعرضها لوحة المالك للقراءة فقط من غير حفظ يدوي.
-const HOSTED_APK_VERSION_CODE=65;
-const HOSTED_APK_VERSION_NAME='7.4';
+const HOSTED_APK_VERSION_CODE=66;
+const HOSTED_APK_VERSION_NAME='7.5';
 const HOSTED_APK_PATHS=[path.join(__dirname,'jo-data.apk'),path.join(__dirname,'public','jo-data.apk')];
 function hostedApkFile(){return HOSTED_APK_PATHS.find(f=>{try{return fs.statSync(f).isFile();}catch(e){return false;}})||'';}
 const CORS_ALLOWED_ORIGINS=String(process.env.CORS_ALLOWED_ORIGINS||'').split(',').map(s=>s.trim()).filter(Boolean);
@@ -246,6 +246,7 @@ function publicOrder(o){
   delete copy.payerPhone;
   delete copy.customerName;
   delete copy.note;
+  delete copy.giftName;
   delete copy.giftMessage;
   delete copy.referralCode;
   delete copy.baseAmount;
@@ -1564,20 +1565,23 @@ const server=http.createServer(async(req,res)=>{
     if(req.method==='OPTIONS')return send(req,res,200,{});
     // أي طلب بيعدّل بيانات (أو callback بيمنح كوينز) لازم التخزين يكون شغال الأول،
     // وإلا 503 صريح والعميل/الشركة يعيدوا المحاولة بدل نجاح وهمي يضيع.
-    const mutating=(req.method==='POST'||req.method==='PUT')&&p!=='/api/presence'
-      ||p==='/api/admob/ssv'||p==='/api/ayet/callback';
+    const mutating=((req.method==='POST'||req.method==='PUT')&&p!=='/api/presence')
+      ||(req.method==='GET'&&(p==='/api/admob/ssv'||p==='/api/ayet/callback'));
     // مسارات المالك بتوكن غلط/من غير توكن هتترفض 401/429 في requireOwner،
     // فلا داعي لفحص تخزين قبلها: إغراقها لا يلمس القرص أصلًا.
     const ownerOnlyPath=p.startsWith('/api/owner/')||p==='/api/catalog'&&req.method==='PUT'
       ||p==='/api/catalog/restore'||/^\/api\/orders\/[\w-]+\/status$/.test(p)
-      ||/^\/api\/redeem\/[\w-]+\/status$/.test(p)||/^\/api\/accounts\/[^/]+\/verify$/.test(p);
+      ||/^\/api\/redeem\/[\w-]+\/status$/.test(p)||/^\/api\/accounts\/[^/]+\/verify$/.test(p)
+      ||/^\/api\/phone-verification\/free-requests\/[^/]+\/(approve|reject)$/.test(p);
     if(mutating&&!(ownerOnlyPath&&!isOwner(req))&&!storageReady())
       return send(req,res,503,{ok:false,error:'التخزين مش متاح دلوقتي، جرّب تاني بعد شوية',code:'storage_unavailable'});
     if(p==='/api/health'&&req.method==='GET'){
       if(rateLimited(req,'health',600,60*1000))return send(req,res,429,{error:'too many requests'});
       // صحة عامة فقط: لا معرّفات شركات إعلانات/مهام ولا حالة ربط داخلية لأي زائر.
       const catalogBundles=CARRIER_KEYS.reduce((n,k)=>n+((db.catalog.carriers[k]||{}).bundles||[]).length,0);
-      return send(req,res,200,{ok:storageStatus==='ok'&&catalogBundles>0,app:'JO Data',online:onlineCount(),storage:storageStatus,catalogVersion:db.catalog.version||0,dailyGiftStreakRewards:DAILY_GIFT_STREAK_REWARDS,wheelMaxSpinsPerDay:WHEEL_MAX_SPINS_PER_DAY,wheelActivityPerSpin:WHEEL_ACTIVITY_PER_SPIN,wheelPrizeCoins:WHEEL_PRIZE_COINS});
+      // الاسترجاع من النسخة الاحتياطية خدمة شغالة (ok) مع بقاء الحالة ظاهرة
+      // للتشخيص في storage؛ البداية الفاضية بعد عزل التالف تظل ok:false تنبيهًا للمالك.
+      return send(req,res,200,{ok:(storageStatus==='ok'||storageStatus==='recovered-from-backup')&&catalogBundles>0,app:'JO Data',online:onlineCount(),storage:storageStatus,catalogVersion:db.catalog.version||0,dailyGiftStreakRewards:DAILY_GIFT_STREAK_REWARDS,wheelMaxSpinsPerDay:WHEEL_MAX_SPINS_PER_DAY,wheelActivityPerSpin:WHEEL_ACTIVITY_PER_SPIN,wheelPrizeCoins:WHEEL_PRIZE_COINS});
     }
     // إصدار التطبيق: التطبيق يقارن رقمه بالنسخة المستضافة المعلنة تلقائيًا،
     // ويعرض تنبيهًا اختياريًا بس لو في نسخة أحدث ورابط تنزيل https حقيقي.
@@ -2477,7 +2481,9 @@ const server=http.createServer(async(req,res)=>{
       const isCoinGift=payWith==='coins'&&(b.gift===true||payerPhone!==phone);
       if(isCoinGift&&payerPhone===phone)
         return send(req,res,400,{error:'رقم الصديق لازم يكون مختلف عن رقم حسابك',code:'gift_same_phone'});
-      if(isCoinGift&&(!String(b.giftName||'').trim()))
+      // أي هدية (كاش أو كوينز) لازم اسم المهدى إليه، زي ما التطبيق بيطلب:
+      // علم هدية من غير اسم كان بيعدي في الكاش وبيمنع فتح الإحالة بلا سبب واضح.
+      if((isCoinGift||b.gift===true)&&(!String(b.giftName||'').trim()))
         return send(req,res,400,{error:'اكتب اسم اللي هتهديه الباقة',code:'gift_name_required'});
       const account=findAccount(payerPhone);
       let coinsHeld=0;
@@ -2531,7 +2537,9 @@ const server=http.createServer(async(req,res)=>{
       const o={id:newOrderId(),phone,
         carrier:lookup.carrierKey,carrierKey:lookup.carrierKey,carrierName:lookup.carrierName,
         bundle:String(lookup.bundle.name).slice(0,200),price,payWith,coinsHeld,coinsHeldPurchased,coinsHeldEarned,
-        gift:b.gift===true||payerPhone!==phone,giftName:cleanText(b.giftName,80),giftMessage:cleanText(b.giftMessage,300),
+        gift:b.gift===true||payerPhone!==phone,
+        giftName:(b.gift===true||payerPhone!==phone)?cleanText(b.giftName,80):'',
+        giftMessage:(b.gift===true||payerPhone!==phone)?cleanText(b.giftMessage,300):'',
         referralCode:payerPhone===phone&&b.gift!==true?cleanText(b.referralCode,32).toUpperCase():'',
         customerName:cleanText(b.customerName,80),paymentMethod:cleanText(b.paymentMethod,60),
         note:cleanText(b.note,300),payerPhone:payWith==='coins'?payerPhone:'',
@@ -2625,7 +2633,9 @@ const server=http.createServer(async(req,res)=>{
         if(acc){ensureAccountFields(acc);refreshPaidOrderFlag(acc);}
       }
       save();
-      return send(req,res,200,{order:o});
+      // نفس تنقية قائمة الطلبات: معرّف الجهاز وبصمة الـIP لا يخرجان حتى للمالك.
+      const orderOut=Object.assign({},o);delete orderOut.deviceId;delete orderOut.ipHash;
+      return send(req,res,200,{order:orderOut});
     }
     // استبدال الكوينز برصيد: جهاز مسجل + رقم مُثبت + حجز فوري (20 كوينز = 1 جنيه، من 100 كوينز)
     if(p==='/api/redeem'&&req.method==='POST'){
@@ -2640,17 +2650,22 @@ const server=http.createServer(async(req,res)=>{
       const idemKey=idempotencyKeyOf(req,b);
       if(idemKey===null)return send(req,res,400,{error:'invalid idempotencyKey'});
       const idemScope='redeem:'+a.phone;
+      const coins=b.coins;
+      const redeemCarrier=resolveCarrierKey(typeof b.carrier==='string'?b.carrier:(typeof b.carrierId==='string'?b.carrierId:''));
+      // البصمة تشمل الشركة: نفس المفتاح لشركة تانية تعارض، مش تكرار يرجّع
+      // استبدال شركة غير اللي العميل اختارها. البصمة القديمة (من غير شركة)
+      // مقبولة لإعادة محاولة اتسجلت قبل التعديل ده بس.
+      const redeemFingerprint='redeem:'+String(coins)+':'+(redeemCarrier||'');
       const previousIdem=idempotencyLookup(idemScope,idemKey);
-      if(idempotencyConflict(previousIdem,'redeem:'+String(b.coins)))
-        return send(req,res,409,{error:'نفس مفتاح الاستبدال اتستخدم لمبلغ مختلف',code:'idempotency_conflict'});
+      if(previousIdem&&previousIdem.fingerprint&&previousIdem.fingerprint!==redeemFingerprint&&
+         previousIdem.fingerprint!=='redeem:'+String(coins))
+        return send(req,res,409,{error:'نفس مفتاح الاستبدال اتستخدم لطلب مختلف',code:'idempotency_conflict'});
       if(previousIdem){
         const previousRedemption=db.redemptions.find(r=>r.id===previousIdem.refId);
         if(previousRedemption)return send(req,res,200,{redemption:previousRedemption,balance:a.coins,duplicate:true});
       }
       if(!isVerified(a))
         return send(req,res,403,{error:'لازم إثبات رقمك الأول قبل استبدال الكوينز',code:'phone_not_verified'});
-      const coins=b.coins;
-      const redeemCarrier=resolveCarrierKey(typeof b.carrier==='string'?b.carrier:(typeof b.carrierId==='string'?b.carrierId:''));
       if(!redeemCarrier)return send(req,res,400,{error:'اختار شركة الشحن الصح',code:'carrier_required'});
       if(typeof coins!=='number'||!Number.isInteger(coins)||coins<100||coins>2000||coins%100!==0||(a.earnedCoins||0)<coins)
         return send(req,res,400,{error:'invalid coins'});
@@ -2671,7 +2686,7 @@ const server=http.createServer(async(req,res)=>{
       const r={id:newRedemptionId(),phone:a.phone,carrier:redeemCarrier,carrierId:redeemCarrier,coins,egp:coins/20,status:'pending',
         coinsRefunded:false,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
       db.redemptions.unshift(r);
-      idempotencyRecord(idemScope,idemKey,'redemption',r.id,a.phone,'redeem:'+coins);
+      idempotencyRecord(idemScope,idemKey,'redemption',r.id,a.phone,redeemFingerprint);
       save();
       return send(req,res,201,{redemption:r,balance:a.coins});
     }

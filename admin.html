@@ -232,6 +232,7 @@ label{font-weight:700}
         <button id="catReloadBtn" type="button" class="ghost">تحميل الكتالوج الحالي من السيرفر</button>
         <button id="catCheckBtn" type="button" class="info">فحص قبل النشر</button>
         <button id="catPublishBtn" type="button" class="danger">حفظ ونشر لكل العملاء</button>
+        <button id="catRestoreBtn" type="button" class="ghost">استرجاع النسخة الاحتياطية اللي قبل آخر نشر</button>
       </div>
       <p id="catMsg" role="status"></p>
     </section>
@@ -402,11 +403,11 @@ function actionBtn(label,cls,fn){
 }
 function matchesSearch(q,item){
   if(!q)return true;q=q.trim().toLowerCase();
-  return [item.phone,item.id,item.name,item.bundle,item.company,item.subscriberId,item.serviceName].some(function(v){return String(v||'').toLowerCase().indexOf(q)>=0;});
+  return [item.phone,item.id,item.name,item.customerName,item.giftName,item.payerPhone,item.bundle,item.company,item.subscriberId,item.serviceName,item.carrierName,item.paymentMethod].some(function(v){return String(v||'').toLowerCase().indexOf(q)>=0;});
 }
 
 /* ===== الطلبات ===== */
-function orderSummaryLines(o,verb){
+function orderSummaryLines(o,verb,next){
   var lines=['الإجراء: '+verb,
     'رقم اللي هيتشحن: '+(o.phone||'—'),
     'الباقة: '+(o.bundle||'—')+' ('+(CARRIERS[String(o.carrierKey||o.carrier||'').toLowerCase()]||o.carrierName||o.carrier||'—')+')',
@@ -418,13 +419,14 @@ function orderSummaryLines(o,verb){
   if(o.paymentMethod)lines.push('طريقة الدفع: '+o.paymentMethod);
   if(o.note)lines.push('ملاحظة العميل: '+o.note);
   if(o.gift)lines.push('دي هدية'+(o.giftName?' لـ'+o.giftName:'')+(o.payerPhone?' — من حساب '+o.payerPhone:'')+(o.giftMessage?' — رسالة الهدية: '+o.giftMessage:''));
-  if(o.type==='utility')lines.push('ده طلب خدمة: '+(o.serviceName||'')+' — '+(o.kindName||'')+' — الشركة: '+(o.company||'—')+' — رقم المشترك/العداد/الخط: '+(o.subscriberId||'—')+'. مبلغ التنفيذ الأساسي: '+money(o.baseAmount!=null?o.baseAmount:o.price)+' — الإجمالي اللي العميل يدفعه: '+money(o.price)+(o.markupAmount!=null?' — خصم JO Data للعميل: '+money(Math.abs(o.markupAmount)):'')+'. نفّذ بمبلغ التنفيذ الأساسي بعد تأكيد وصول الإجمالي بعد الخصم، وراجع رسوم الشركة مع العميل قبل التنفيذ، ومفيش شحن تلقائي.');
+  if(o.type==='utility')lines.push('ده طلب خدمة: '+(o.serviceName||'')+' — '+(o.kindName||'')+' — الشركة: '+(o.company||'—')+' — رقم المشترك/العداد/الخط: '+(o.subscriberId||'—')+'. مبلغ التنفيذ الأساسي: '+money(o.baseAmount!=null?o.baseAmount:o.price)+' — الإجمالي اللي العميل يدفعه: '+money(o.price)+(o.markupAmount!=null?(Number(o.markupAmount)<0?' — خصم JO Data للعميل: '+money(Math.abs(o.markupAmount)):' — زيادة قديمة فوق المبلغ: '+money(o.markupAmount)):'')+'. نفّذ بمبلغ التنفيذ الأساسي بعد تأكيد وصول الإجمالي اللي العميل دفعه، وراجع رسوم الشركة مع العميل قبل التنفيذ، ومفيش شحن تلقائي.');
   if(o.type==='coin-topup')lines.push('ده طلب شحن كوينز: التأكيد بيضيف '+(o.packCoins||0)+' كوينز لحساب العميل، وإلغاء المؤكد بيخصمها. ما تأكدش غير بعد وصول التحويل فعلًا.');
+  if(next==='done')lines.push('⚠️ «تم التنفيذ» حالة نهائية: بعدها مش هينفع إلغاء الطلب ولا رد كوينز'+(o.type==='coin-topup'?' ولا خصم كوينز الشحن':'')+' من اللوحة. علّمها بس بعد ما التنفيذ يتم فعلًا.');
   if(o.payWith==='coins')lines.push('ملحوظة: إلغاء/رفض طلب الكوينز بيرجّع الكوينز المحجوزة للعميل مرة واحدة.');
   return lines;
 }
 function changeOrderStatus(o,next,verb,danger){
-  return confirmAction('تأكيد: '+verb,orderSummaryLines(o,verb),'أيوه، '+verb,danger).then(function(yes){
+  return confirmAction('تأكيد: '+verb,orderSummaryLines(o,verb,next),'أيوه، '+verb,danger).then(function(yes){
     if(!yes)return;
     return runAction(function(){
       return api('/api/orders/'+encodeURIComponent(o.id)+'/status',{method:'POST',body:{status:next}})
@@ -454,7 +456,7 @@ function renderOrders(){
     field(g,'الشركة',o.type==='coin-topup'?'شحن كوينز':o.type==='utility'?(o.company||o.serviceName||'خدمة'):(CARRIERS[String(o.carrierKey||o.carrier||'').toLowerCase()]||o.carrierName||o.carrier));
     field(g,o.type==='utility'?'الخدمة':'الباقة',o.bundle);
     if(o.type==='utility'){field(g,'نوع الطلب',o.kindName);field(g,'رقم المشترك/العداد/الخط الأرضي',o.subscriberId,'code');field(g,'رقم موبايل العميل',o.phone);}
-    if(o.type==='utility'&&o.baseAmount!=null){field(g,'مبلغ التنفيذ الأساسي',money(o.baseAmount));field(g,'خصم JO Data للعميل',money(Math.abs(o.markupAmount||0)));field(g,'الإجمالي اللي العميل يدفعه',money(o.price));}
+    if(o.type==='utility'&&o.baseAmount!=null){field(g,'مبلغ التنفيذ الأساسي',money(o.baseAmount));field(g,Number(o.markupAmount||0)<0?'خصم JO Data للعميل':'زيادة قديمة فوق المبلغ',money(Math.abs(o.markupAmount||0)));field(g,'الإجمالي اللي العميل يدفعه',money(o.price));}
     else field(g,o.type==='utility'?'المبلغ المطلوب (النهائي والرسوم يتأكدوا قبل التنفيذ)':'السعر النهائي',money(o.price));
     field(g,'نوع الدفع',o.payWith==='coins'?('كوينز ('+(o.coinsHeld||0)+' محجوزة'+(o.coinsRefunded?' — رجعت للعميل':'')+')'):'نقدي/تحويل');
     if(o.type==='coin-topup')field(g,'شحن كوينز',(o.packCoins||0)+' كوينز');
@@ -490,6 +492,7 @@ function redSummaryLines(r,verb){
 }
 function changeRedStatus(r,next,verb,danger,extraLine){
   var lines=redSummaryLines(r,verb);if(extraLine)lines.push(extraLine);
+  if(next==='done')lines.push('⚠️ «تم التنفيذ» حالة نهائية: بعدها مش هينفع إلغاء الاستبدال ولا رد الكوينز من اللوحة.');
   return confirmAction('تأكيد: '+verb,lines,'أيوه، '+verb,danger).then(function(yes){
     if(!yes)return;
     return runAction(function(){
@@ -762,6 +765,26 @@ function publishCatalog(){
   });
 }
 
+function restoreCatalog(){
+  return confirmAction('⚠️ تأكيد استرجاع النسخة الاحتياطية للكتالوج',
+    ['السيرفر بيحتفظ بنسخة الكتالوج اللي كانت شغالة قبل آخر نشر.',
+     'الاسترجاع بيبدّل كتالوج كل العملاء فورًا للنسخة الاحتياطية وبيزوّد رقم النسخة، والكتالوج الحالي بيبقى هو النسخة الاحتياطية، فتقدر ترجع تاني بنفس الزرار.'],
+    'أيوه، استرجع النسخة الاحتياطية',true).then(function(yes){
+    if(!yes)return;
+    return runAction(function(){
+      return api('/api/catalog/restore',{method:'POST',body:{}})
+      .then(function(res){
+        if(res.ok){
+          state.catalogDirty=false;
+          toast('اتسترجع الكتالوج الاحتياطي بنجاح ✓ النسخة الجديدة: '+(res.data.version==null?'—':res.data.version),'ok');
+          return loadCatalog();
+        }
+        toast(res.status===404?'مفيش نسخة احتياطية للكتالوج على السيرفر لسه.':'السيرفر رفض الاسترجاع: '+String(res.data.error||errText(res,'الكتالوج'))+' — الكتالوج الحالي لسه شغال.','err');
+      });
+    });
+  });
+}
+
 /* ===== تحديث التطبيق ===== */
 function renderAppUpdate(u,source){
   u=u||{};
@@ -844,6 +867,7 @@ $('catReloadBtn').addEventListener('click',function(){
 });
 $('catCheckBtn').addEventListener('click',function(){checkCatalog(true);});
 $('catPublishBtn').addEventListener('click',publishCatalog);
+$('catRestoreBtn').addEventListener('click',restoreCatalog);
 $('cat').addEventListener('input',function(){state.catalogDirty=true;});
 $('updReloadBtn').addEventListener('click',function(){runAction(loadAppUpdate);});
 $('updSaveBtn').addEventListener('click',saveAppUpdate);

@@ -119,8 +119,8 @@ const CATALOG_SEED_FILE=process.env.CATALOG_SEED_FILE||path.join(__dirname,'cata
 // آلية الإصدار الثابتة: مع كل نسخة جديدة استبدل jo-data.apk وحدّث الرقمين دول
 // في نفس الـCommit/الرفع؛ بعد نشر Railway تُعلن تلقائيًا من /api/app-version
 // برابط الدومين، وتعرضها لوحة المالك للقراءة فقط من غير حفظ يدوي.
-const HOSTED_APK_VERSION_CODE=63;
-const HOSTED_APK_VERSION_NAME='7.2';
+const HOSTED_APK_VERSION_CODE=65;
+const HOSTED_APK_VERSION_NAME='7.4';
 const HOSTED_APK_PATHS=[path.join(__dirname,'jo-data.apk'),path.join(__dirname,'public','jo-data.apk')];
 function hostedApkFile(){return HOSTED_APK_PATHS.find(f=>{try{return fs.statSync(f).isFile();}catch(e){return false;}})||'';}
 const CORS_ALLOWED_ORIGINS=String(process.env.CORS_ALLOWED_ORIGINS||'').split(',').map(s=>s.trim()).filter(Boolean);
@@ -148,15 +148,20 @@ const DAILY_GIFT_STREAK_REWARDS=[1,1,2,2,3,4,5];
 const CARRIER_KEYS=['vodafone','etisalat','orange','we'];
 // شحن/شراء الكوينز من التطبيق: باقات ثابتة فقط، والسعر دائمًا من السيرفر (20 كوينز = 1 جنيه).
 const COIN_TOPUP_PACKS=[200,500,1000,2000,4000];
-// نظام الزيادة الموحدة (قرار محمد 2027-01-01): سعر البيع النهائي للعميل =
-// السعر الأساسي × 44/39 (زيادة 12.82%)، بحيث كارت 19.5 يطلع للعميل بـ22
-// مش 23، ونفس النسبة على الكل: الباقات وكروت الفكة وشحن الرصيد (أسعارها
-// النهائية في الكتالوج إصدار 12) وخدمات الغاز/الكهرباء/المياه/الخط الأرضي
-// (بتتحسب هنا على مبلغ الشحن/الفاتورة). شحن الكوينز واستبدالها يفضل
-// بقيمته الدقيقة 20 كوينز = جنيه، عشان الزيادة ما تتاخدش مرتين.
-const PRICE_MARKUP_NUM=44,PRICE_MARKUP_DEN=39;
+// نظام السعر العادل + خصم JO Data (قرار محمد 2027-01-01): أسعار الملفين
+// بالضريبة المظبوطة (مثال: 92 رصيد صافي إجماليها 131.5 شامل ضريبة
+// الشحن، مش 148)، وبعدها خصم نص جنيه من كل حاجة أقل من 200 جنيه وجنيه
+// من الحاجات الكبيرة 200 جنيه أو أكتر، في باقات الشركات الأربعة كلها
+// وخدمات الغاز/الكهرباء/المياه/الخط والنت الأرضي. أسعار باقات كتالوج
+// 15 مكتوبة نهائية بعد الخصم أصلًا؛ الدالة دي بتطبق نفس الخصم مرة
+// واحدة على مبلغ شحن/فاتورة الخدمة. الكوينز بقيمتها الدقيقة 20 كوينز
+// = جنيه، وطلب الكوينز بيتحاسب على سعر الباقة بعد الخصم من غير خصم تاني.
+function joDataDiscount(baseAmount){
+  return Number(baseAmount)>=200?1:0.5;
+}
 function sellingPrice(baseAmount){
-  return Math.round(Number(baseAmount)*PRICE_MARKUP_NUM/PRICE_MARKUP_DEN*20)/20; // أقرب 5 قروش: الكوينز مضبوطة
+  const amount=Number(baseAmount);
+  return Math.round((amount-joDataDiscount(amount))*100)/100;
 }
 const DANGEROUS_KEYS=new Set(['__proto__','constructor','prototype']);
 let db;
@@ -243,6 +248,8 @@ function publicOrder(o){
   delete copy.note;
   delete copy.giftMessage;
   delete copy.referralCode;
+  delete copy.baseAmount;
+  delete copy.markupAmount;
   return copy;
 }
 function hasDangerousKey(value,depth){
@@ -2334,9 +2341,9 @@ const server=http.createServer(async(req,res)=>{
     // طلبات الخدمات: شحن غاز/كهرباء/مياه وفاتورة خط أرضي لكل الشركات.
     // طلب حقيقي يوصل للمالك بكود تتبع، والتنفيذ بعد تأكيد وصول التحويل
     // ومراجعة المبلغ النهائي والرسوم مع العميل — لا وعد بشحن تلقائي.
-    // العميل يكتب مبلغ الشحن/الفاتورة الأساسي (amount)، والسيرفر يحسب
-    // الإجمالي النهائي بنظام الزيادة الموحدة (sellingPrice) ويخزّن الأساسي
-    // والزيادة لوحدهم عشان المالك ينفّذ بالمبلغ الأساسي ويحصّل النهائي.
+    // العميل يكتب مبلغ الشحن/الفاتورة (amount)، وهو نفسه الإجمالي اللي
+    // يدفعه بعد خصم JO Data (نص جنيه، والكبيرة 200+ جنيه). markupAmount بيبقى سالب بقيمة الخصم للتوافق مع
+    // الطلبات القديمة ولوحة التحكم.
     if(p==='/api/utility-orders'&&req.method==='POST'){
       const b=await body(req);
       const phone=normalizePhone(b.phone);

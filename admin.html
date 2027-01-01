@@ -152,7 +152,7 @@ label{font-weight:700}
           <button type="button" data-filter="cancelled" aria-pressed="false">ملغية</button>
           <button type="button" data-filter="rejected" aria-pressed="false">مرفوضة</button>
         </div>
-        <input id="redSearch" type="search" placeholder="بحث برقم العميل أو الكود">
+        <input id="redSearch" type="search" placeholder="بحث برقم العميل أو الكود أو شركة الشحن">
       </div>
       <div id="redsList"></div>
       <details><summary>عرض JSON الخام للتشخيص فقط</summary><pre id="redsRaw">—</pre></details>
@@ -194,7 +194,7 @@ label{font-weight:700}
           <button type="button" data-filter="all" aria-pressed="true">الكل</button>
           <button type="button" data-filter="verified" aria-pressed="false">مثبتة الرقم</button>
         </div>
-        <input id="accSearch" type="search" placeholder="بحث برقم العميل أو الاسم">
+        <input id="accSearch" type="search" placeholder="بحث برقم العميل أو الاسم أو كود الإحالة">
       </div>
       <div id="accountsList"></div>
       <details><summary>عرض JSON الخام للتشخيص فقط</summary><pre id="accountsRaw">—</pre></details>
@@ -424,7 +424,10 @@ function actionBtn(label,cls,fn){
 }
 function matchesSearch(q,item){
   if(!q)return true;q=q.trim().toLowerCase();
-  return [item.phone,item.id,item.name,item.customerName,item.giftName,item.payerPhone,item.bundle,item.company,item.subscriberId,item.serviceName,item.carrierName,item.paymentMethod].some(function(v){return String(v||'').toLowerCase().indexOf(q)>=0;});
+  var carrierKey=String(item.carrier||item.carrierId||item.carrierKey||'').toLowerCase();
+  return [item.phone,item.id,item.name,item.customerName,item.giftName,item.payerPhone,item.bundle,item.company,item.subscriberId,item.serviceName,item.carrierName,item.paymentMethod,
+    item.refCode,item.referralCode,carrierKey,CARRIERS[carrierKey]
+  ].some(function(v){return String(v||'').toLowerCase().indexOf(q)>=0;});
 }
 
 /* ===== الطلبات ===== */
@@ -692,6 +695,7 @@ function renderAccounts(){
     field(g,'كوينز معلقة',a.pendingCoins||0);
     field(g,'نشاط مؤكد',a.confirmedActivity||0);
     field(g,'إحالات',a.referrals||0);
+    if(a.refCode)field(g,'كود الإحالة',a.refCode,'code');
     field(g,'تاريخ التسجيل',fmtTime(a.createdAt));
     if(a.duplicateDevice&&a.devicePrimaryPhone)field(g,'الرقم الأساسي للجهاز',a.devicePrimaryPhone);
     if(a.freeVerification)field(g,'كود إثبات واتساب',a.freeVerification.code);
@@ -738,6 +742,8 @@ function validateCatalog(text){
       if(!String(b.name||'').trim())errors.push('باقة من غير اسم في '+(CARRIERS[k]||k)+' (رقم '+(i+1)+').');
       var p=Number(b.price);
       if(!isFinite(p)||p<=0)errors.push('سعر غير موجب لباقة «'+String(b.name||i+1)+'» في '+(CARRIERS[k]||k)+': '+String(b.price));
+      else if(Math.abs(p*20-Math.round(p*20))>1e-9)
+        errors.push('سعر باقة «'+String(b.name||i+1)+'» في '+(CARRIERS[k]||k)+' لازم يكون من مضاعفات 5 قروش (20 كوينز = 1 جنيه)، زي 10.15 أو 10.20 — السعر الحالي '+String(b.price)+' مش مقبول');
       if(typeof b.activationCode==='string'&&b.activationCode.trim())
         errors.push('باقة «'+String(b.name||i+1)+'» فيها كود تفعيل: الأكواد في العروض والأكواد المجانية بس، مش في الباقات المدفوعة.');
     });
@@ -760,7 +766,7 @@ function checkCatalog(showOk){
   var v=validateCatalog($('cat').value);
   var msg=$('catMsg');msg.replaceChildren();
   if(v.ok){
-    msg.appendChild(el('span',null,'✅ الفحص سليم: '+catalogSummary(v)+'، وكل الأسعار موجبة.'));
+    msg.appendChild(el('span',null,'✅ الفحص سليم: '+catalogSummary(v)+'، وكل الأسعار موجبة ومن مضاعفات 5 قروش.'));
     if(showOk)toast('فحص الكتالوج سليم ✓ '+catalogSummary(v),'ok');
   }else{
     msg.appendChild(el('strong',null,'❌ ما تنشرش — فيه '+v.errors.length+' مشكلة:'));

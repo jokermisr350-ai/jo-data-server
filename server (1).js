@@ -152,8 +152,8 @@ const CATALOG_SEED_FILE=process.env.CATALOG_SEED_FILE||path.join(__dirname,'cata
 // آلية الإصدار الثابتة: مع كل نسخة جديدة استبدل jo-data.apk وحدّث الرقمين دول
 // في نفس الـCommit/الرفع؛ بعد نشر Railway تُعلن تلقائيًا من /api/app-version
 // برابط الدومين، وتعرضها لوحة المالك للقراءة فقط من غير حفظ يدوي.
-const HOSTED_APK_VERSION_CODE=72;
-const HOSTED_APK_VERSION_NAME='8.1';
+const HOSTED_APK_VERSION_CODE=73;
+const HOSTED_APK_VERSION_NAME='8.2';
 const HOSTED_APK_PATHS=[path.join(__dirname,'jo-data.apk'),path.join(__dirname,'public','jo-data.apk')];
 function hostedApkFile(){return HOSTED_APK_PATHS.find(f=>{try{return fs.statSync(f).isFile();}catch(e){return false;}})||'';}
 const CORS_ALLOWED_ORIGINS=String(process.env.CORS_ALLOWED_ORIGINS||'').split(',').map(s=>s.trim()).filter(Boolean);
@@ -189,6 +189,16 @@ const COIN_TOPUP_PACKS=[200,500,1000,2000,4000];
 // 0.5 جنيه فوق مبلغ الشحن/الفاتورة والتنفيذ بالمبلغ الكامل. الكوينز
 // بقيمتها الدقيقة 20 = جنيه، وطلب الكوينز على النهائي من غير خصم تاني.
 const UTILITY_SERVICE_FEE=0.5;
+// مبلغ خدمة صحيح بقرشين: مقارنة بتسامح صغير ضد خطأ الفاصلة العائمة
+// (10.20*100=1019.999...) وتقريب لقرشين. 3 خانات عشرية أو سالب أو صفر
+// أو برّه 10..10000 يترفض. بيرجع المبلغ المقرب أو null.
+function validUtilityAmount(raw){
+  if(typeof raw!=='number'||!Number.isFinite(raw))return null;
+  const piasters=raw*100;
+  if(Math.abs(piasters-Math.round(piasters))>1e-6)return null;
+  const amount=Math.round(piasters)/100;
+  return amount>=10&&amount<=10000?amount:null;
+}
 function sellingPrice(baseAmount){
   return Math.round((Number(baseAmount)+UTILITY_SERVICE_FEE)*100)/100;
 }
@@ -212,6 +222,13 @@ function atomicWriteFile(file,content){
 }
 // حضور «المتصلون الآن» في الذاكرة فقط (ينتهي خلال ثوانٍ، ولا يستحق الكتابة على القرص).
 const presenceByDevice=new Map(); // hash(deviceId) -> {ip, at}
+// حفظ عدّاد تفاعلات بوت تيليجرام: أول تفاعل لمستخدم قديم بعد فترة هدوء
+// يتحفظ فورًا، والإغراق اللي بعده يتجمع في كتابة واحدة مؤجلة بدل كتابة
+// ملف مع كل رسالة. أي save() ناجح تاني بيحفظ العدّاد معاه ويلغي التأجيل.
+let telegramBotUsersDirty=false;
+let telegramBotUsersSaveTimer=null;
+let lastTelegramBotUsersSaveAt=0;
+const TELEGRAM_BOT_USER_SAVE_WINDOW_MS=2000;
 function prunePresence(){
   const now=Date.now();
   for(const [k,v] of presenceByDevice)if(now-v.at>=PRESENCE_TTL_MS)presenceByDevice.delete(k);
@@ -251,6 +268,8 @@ function save(){
       if(storageStatus==='save-error'||storageStatus==='backup-error')storageStatus='ok';
     }else storageStatus='backup-error';
     lastStorageOkAt=Date.now();
+    telegramBotUsersDirty=false;lastTelegramBotUsersSaveAt=Date.now();
+    if(telegramBotUsersSaveTimer){clearTimeout(telegramBotUsersSaveTimer);telegramBotUsersSaveTimer=null;}
     return true;
   }catch(e){
     // الكتابة الأساسية فشلت: نرجع بالذاكرة لآخر حالة محفوظة فعلًا،
@@ -440,6 +459,10 @@ function catalogPublishError(c){
       if(bun.id!==undefined){const idKey=String(bun.id);if(seenIds.has(idKey))return 'id باقة مكرر في '+k+': '+idKey;seenIds.add(idKey);}
       if(typeof bun.price!=='number'||!Number.isFinite(bun.price)||bun.price<=0||bun.price>100000)
         return 'سعر باقة «'+nameKey+'» في '+k+' لازم يكون رقمًا موجبًا';
+      // 20 كوينز = 1 جنيه: السعر لازم يكون من مضاعفات 5 قروش عشان الدفع
+      // بالكوينز يبقى عددًا صحيحًا (10.15 و10.20 يعدّوا، 10.12 و10.123 لا).
+      if(Math.abs(bun.price*20-Math.round(bun.price*20))>1e-9)
+        return 'سعر باقة «'+nameKey+'» في '+k+' لازم يكون من مضاعفات 5 قروش (20 كوينز = 1 جنيه)، زي 10.15 أو 10.20 — السعر الحالي '+bun.price+' مش مقبول';
       for(const field of ['validity','details','section','activationCode','activationSteps']){
         if(bun[field]!==undefined&&(typeof bun[field]!=='string'||bun[field].length>2000))
           return 'حقل '+field+' في باقة «'+nameKey+'» لازم يكون نصًا';
@@ -700,7 +723,7 @@ db.appUpdate=normalizeAppUpdate(db.appUpdate);
       const requests=Array.isArray(v.requests)?v.requests.filter(t=>Number.isFinite(Number(t))&&now-Number(t)<24*60*60*1000).slice(-10):[];
       const expiresAt=Number(v.expiresAt)||0;
       if(expiresAt<=now||v.used===true){
-        if(requests.length)db.telegramVerifications[key]={phone,deviceId,requests};
+        if(requests.length)db.telegramVerifications[key]={phone,deviceId,requests,expired:true};
         else delete db.telegramVerifications[key];
         continue;
       }
@@ -1161,8 +1184,10 @@ function telegramTokenHash(token){
 // عدّاد مستخدمي البوت للمالك بس: كل مستخدم تيليجرام يتحسب مرة واحدة
 // مهما كرر الرسائل أو الأزرار. المعرف الخام ما بيتحفظش ولا بيظهر؛
 // هاش ثابت بس مع أول وآخر ظهور وعدد التفاعلات، من غير أي بيانات
-// شخصية. الحفظ الفوري عند مستخدم جديد بس عشان الإغراق ما يحوّلش كل
-// رسالة لكتابة ملف؛ تحديثات مستخدم قديم بتتحفظ مع أول حفظ جاي.
+// شخصية. مستخدم جديد يتحفظ فورًا. تفاعلات مستخدم قديم: أول تفاعل بعد
+// فترة هدوء (ثانيتين من آخر حفظ) يتحفظ فورًا فما يضيعش مع إعادة
+// التشغيل، والإغراق جوه الفترة يتجمع ويتحفظ مرة واحدة في آخرها بدل
+// كتابة ملف مع كل رسالة؛ والإغلاق الرشيق بيحفظ أي باقي قبل الخروج.
 function telegramBotUserHash(fromId){
   return crypto.createHash('sha256').update('jo-data-telegram-bot-user|'+String(fromId)).digest('hex');
 }
@@ -1176,11 +1201,30 @@ function recordTelegramBotUser(fromId,now){
   if(isPlainObject(existing)){
     existing.lastSeenAt=Math.max(Number(existing.lastSeenAt)||at,at);
     existing.interactions=Math.min(1000000000,(Math.floor(Number(existing.interactions)||1))+1);
+    telegramBotUsersDirty=true;
+    const nowMs=Date.now();
+    if(nowMs-lastTelegramBotUsersSaveAt>=TELEGRAM_BOT_USER_SAVE_WINDOW_MS){
+      try{save();}catch(e){/* save سجّل الخطأ ورجع بالذاكرة؛ العدّاد إحصائية بس */}
+    }else if(!telegramBotUsersSaveTimer){
+      telegramBotUsersSaveTimer=setTimeout(()=>{
+        telegramBotUsersSaveTimer=null;
+        if(telegramBotUsersDirty){try{save();}catch(e){}}
+      },TELEGRAM_BOT_USER_SAVE_WINDOW_MS-(nowMs-lastTelegramBotUsersSaveAt));
+      if(telegramBotUsersSaveTimer.unref)telegramBotUsersSaveTimer.unref();
+    }
     return false;
   }
   db.telegramBotUsers[key]={firstSeenAt:at,lastSeenAt:at,interactions:1};
   save();
   return true;
+}
+// إغلاق رشيق (إعادة تشغيل/نشر): أي تفاعلات لسه ما اتحفظتش تتحفظ قبل
+// الخروج، فالعدّاد ما يرجعش لورا مع إعادة التشغيل العادية.
+for(const sig of ['SIGTERM','SIGINT']){
+  process.once(sig,()=>{
+    if(telegramBotUsersDirty){try{save();}catch(e){}}
+    process.exit(0);
+  });
 }
 function telegramBotUserStats(){
   const users=Object.values(db.telegramBotUsers).filter(isPlainObject);
@@ -1202,12 +1246,23 @@ function activeTelegramVerification(phone,now,deviceId){
 function deleteTelegramVerificationsForPhone(phone){
   for(const {key} of telegramRecords(phone))delete db.telegramVerifications[key];
 }
+// حرق رابط الإثبات (رقم مختلف/تعارض): الرابط يموت فورًا وما يتعادش
+// استخدامه، بس سجل عدّاد الطلبات اليومي يفضل (tombstone) لحد ما يعدي
+// 24 ساعة، فالحرق المتكرر ما يصفّرش الحد اليومي (5) ولا يتجاوزه.
+function burnTelegramVerification(key,record){
+  db.telegramVerifications[key]={phone:record.phone,deviceId:record.deviceId,
+    requests:Array.isArray(record.requests)?record.requests:[],expired:true};
+}
 function pruneTelegramVerifications(now){
   const at=now||Date.now();
   for(const [key,record] of Object.entries(db.telegramVerifications)){
     if(!isPlainObject(record)){delete db.telegramVerifications[key];continue;}
     record.requests=Array.isArray(record.requests)?record.requests.filter(t=>at-Number(t)<24*60*60*1000):[];
-    if(Number(record.expiresAt)<=at||record.used===true){
+    if(!(Number(record.expiresAt)>at)||record.used===true){
+      // السجل يفضل لعدّاد الحد اليومي بس، وexpired علامة صريحة إن الرابط
+      // مات: من غيرها Number(undefined)=NaN كان بيعدي فحص /start ويطلب
+      // مشاركة الرقم وبعدين يرفض.
+      record.expired=true;
       delete record.expiresAt;delete record.createdAt;delete record.used;
       delete record.telegramUserId;delete record.telegramChatId;
     }
@@ -1293,7 +1348,7 @@ const TELEGRAM_FAQ_TEXTS={
   services_electricity:'💡 الكهرباء\nمن قسم «خدمات» في التطبيق اختار الكهرباء وشركتك، واكتب بياناتك صح. المبلغ النهائي هيتأكد معاك قبل التنفيذ. رسوم خدمة JO Data نص جنيه (0.5 جنيه) ثابتة على طلبات الخدمات، وبتظهر في تفصيل الإجمالي قبل تأكيد الطلب: مبلغ الخدمة أو الفاتورة + 0.5 = الإجمالي اللي هتدفعه. مثال: فاتورة 19.5 جنيه إجماليها 20 جنيه. الرسوم واضحة قدامك قبل التأكيد، بدون أي مفاجآت 👑',
   services_water:'💧 المياه\nمن قسم «خدمات» في التطبيق اختار المياه وشركتك، واكتب بياناتك صح. المبلغ النهائي هيتأكد معاك قبل التنفيذ. رسوم خدمة JO Data نص جنيه (0.5 جنيه) ثابتة على طلبات الخدمات، وبتظهر في تفصيل الإجمالي قبل تأكيد الطلب: مبلغ الخدمة أو الفاتورة + 0.5 = الإجمالي اللي هتدفعه. مثال: فاتورة 19.5 جنيه إجماليها 20 جنيه. الرسوم واضحة قدامك قبل التأكيد، بدون أي مفاجآت 👑',
   services_landline:'☎️ خط أرضي ونت أرضي\nمن قسم «خدمات» في التطبيق اختار الخط الأرضي والنت الأرضي وشركتك، واكتب الرقم صح. المبلغ النهائي هيتأكد معاك قبل التنفيذ. رسوم خدمة JO Data نص جنيه (0.5 جنيه) ثابتة على طلبات الخدمات، وبتظهر في تفصيل الإجمالي قبل تأكيد الطلب: مبلغ الخدمة أو الفاتورة + 0.5 = الإجمالي اللي هتدفعه. مثال: فاتورة 19.5 جنيه إجماليها 20 جنيه. الرسوم واضحة قدامك قبل التأكيد، بدون أي مفاجآت 👑',
-  tracking_status:'🔎 حالة الطلب\nحالة طلبك بتبان في التطبيق في طلباتك. عشان خصوصيتك، البوت مش بيعرض بيانات أي طلب هنا. لو محتاج مساعدة، كلّم الدعم واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+' وابعت كود تتبع الطلب بس.',
+  tracking_status:'🔎 حالة الطلب\nحالة طلبك بتبان في التطبيق في طلباتك. عشان خصوصيتك، البوت مش بيعرض بيانات أي طلب هنا. ولو عايز تلغي طلبك أو محتاج مساعدة، كلّم الدعم واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+' وابعت كود تتبع الطلب بس.',
   tracking_code:'🧾 كود التتبع\nكود تتبع الطلب بيظهرلك في التطبيق بعد ما تعمل الطلب، احتفظ بيه دايمًا. لو ضاع منك، هتلاقي طلبك في التطبيق، أو كلّم الدعم واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+' من رقمك.',
   tracking_late:'⏳ الطلب اتأخر\nالطلب بيتنفذ بعد مراجعة وتأكيد وصول التحويل، فاتأكد إنك حوّلت المبلغ بالظبط زي ما التطبيق موضّح. لو عدى وقت طويل، كلّم الدعم واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+' وابعت كود تتبع الطلب بس، من غير أي رقم سري.',
   cancel_vodafone:'🚫 إلغاء فودافون\nالكود الرسمي لإدارة باقتك وعروض الإلغاء في فودافون: *2000#\nالعرض حسب خطك وباقتك ومش مضمون لكل الخطوط. ومتديش أي كود أو رقم سري لحد بيكلمك على إنه من الشركة.',
@@ -1369,13 +1424,18 @@ function telegramFaqTopic(rawText){
     return '';
   };
   // تتبع الطلب وفروعه
-  if(has('اتاخر','تاخير','لسه موصلش','موصلش','متاخر'))return 'tracking_late';
+  if(has('اتاخر','تاخير','لسه موصلش','موصلش','متاخر','order is late','my order is late')||/\b(late|delayed)\b/.test(t))return 'tracking_late';
   if(has('كود التتبع','كود تتبع','رقم التتبع'))return 'tracking_code';
-  if(has('تتبع','طلبى فين','طلبي فين','حاله الطلب','حالة الطلب','الطلب وصل','وصل الطلب','tracking','order status','فين الطلب','حاله طلبي'))return 'tracking_status';
+  if(has('تتبع','طلبى فين','طلبي فين','حاله الطلب','حالة الطلب','الطلب وصل','وصل الطلب','tracking','order status','فين الطلب','حاله طلبي','my order','where is my order'))return 'tracking_status';
+  // إلغاء طلب العميل نفسه يروح لتتبع الطلب، مش عروض إلغاء باقات الشركات.
+  if(has('الغي','الغاء','cancel')&&has('طلبي','الطلب','الغي طلب','الغاء طلب','my order','cancel order')&&
+     !has('عرض الالغاء','عروض الالغاء'))return 'tracking_status';
   // عروض الإلغاء: شركة معينة تروح لفرعها
   if(has('الغاء','إلغاء','كنسله','كنسلة','الغي','cancel','عرض الالغاء','عروض الالغاء')){
     const c=carrier();return c?'cancel_'+c:'cancel';
   }
+  // تثبيت التطبيق نفسه قبل إثبات الرقم: «اثبت التطبيق» مش إثبات رقم.
+  if(has('اثبت التطبيق','اثبت البرنامج','تثبيت التطبيق','مش عارف اثبت التطبيق','التطبيق مش بيتثبت','مش بيتثبت','بيتثبت','يتثبت','تثبيت','install'))return 'download_install';
   // إثبات الرقم وفروعه
   if(has('اثبات','اثبت','ثبت رقمي','اوثق','إثبات','تاكيد الرقم','تأكيد الرقم','اكد رقمي','أكد رقمي','توثيق','verify','verification','شارك رقم')){
     if(has('مختلف','مشكله','مشكلة','مش نافع','منفعش','انتهي','انتهى','غلط'))return 'verify_problem';
@@ -1386,11 +1446,13 @@ function telegramFaqTopic(rawText){
   // تحميل / تحديث وفروعه
   if(has('تثبيت','بيتثبت','مش بيتثبت','install'))return 'download_install';
   if(has('تحديث','احدث','حدث التطبيق','ابديت','update'))return 'download_update';
-  if(has('تحميل','تنزيل','داونلود','download','رابط التطبيق','لينك التطبيق','انزل التطبيق','أنزل التطبيق'))return 'download_app';
+  if(has('تحميل','تنزيل','داونلود','download','رابط التطبيق','لينك التطبيق','انزل التطبيق','أنزل التطبيق','احمل التطبيق','حمل التطبيق','نزل التطبيق','احمل البرنامج','حمل البرنامج','نزل البرنامج','عايز احمل','عايز انزل'))return 'download_app';
+  // الهدية اليومية للكوينز قبل المياه: «يوميه» فيها «ميه» كجزء من الكلمة.
+  if(has('هديه يوميه','الهديه اليوميه','يوميه','daily gift'))return 'coins_earn';
   // خدمات وفواتير وفروعها
   if(has('غاز'))return 'services_gas';
-  if(has('كهربا','كهرباء'))return 'services_electricity';
-  if(has('مياه','ميه'))return 'services_water';
+  if(has('كهربا','كهرباء','electricity','electric bill'))return 'services_electricity';
+  if(/(^| )(ال)?(مياه|ميه)( |$)/.test(t))return 'services_water';
   if(has('ارضي','خط ارضي','نت ارضي','landline'))return 'services_landline';
   if(has('خدمات','فواتير','فاتوره','فاتورة','bill'))return 'services';
   // الكوينز وفروعها (قبل إهداء الباقة العام عشان «اهدي بالكوينز» تروح لفرعها)
@@ -1399,13 +1461,18 @@ function telegramFaqTopic(rawText){
   if(has('اهدي بالكوينز','اهداء بالكوينز','إهداء بالكوينز','ادفع بالكوينز','الدفع بالكوينز'))return 'coins_gift';
   if(has('اكسب','مهام','اعلانات','إعلانات','عجله','عجلة','هديه يوميه','الهديه'))return 'coins_earn';
   if(has('كوينز','coins'))return 'coins';
+  // شحن رصيد/باقة: شركة معينة تروح لباقاتها، والعام لطريقة الطلب.
+  // (بعد الخدمات والكوينز عشان «شحن كهرباء» و«اشحن كوينز» ما يتسرقوش.)
+  if(has('اشحن','شحن رصيد','اشحنلي','شحنلي','recharge')){
+    const rc=carrier();return rc?'bundles_'+rc:'order_how';
+  }
   // الطلب والدفع وفروعه
   if(has('اهداء باقه','إهداء باقة','اهدي باقه','اهدي حد','هديه لحد','gift'))return 'order_gift';
   if(has('اطلب','طريقه الطلب','طريقة الطلب','ازاي اطلب','اشتري','شراء','order'))return 'order_how';
   if(has('ادفع','دفع','محفظه','محفظة','كاش','تحويل','payment','pay'))return 'order_pay';
   if(has('طلب'))return 'order';
   // الدعم وفروعه
-  if(has('دعم','مساعده','مساعدة','تواصل','support','اكلمكم','كلمكم','رقمكم')){
+  if(has('دعم','مساعده','مساعدة','تواصل','support','اكلمكم','كلمكم','رقمكم','خدمه العملاء','خدمه عملاء','customer service','اكلم حد','اكلم شخص','اكلم مين','عايز اكلم')){
     if(has('تيليجرام','تليجرام','telegram'))return 'support_telegram';
     if(has('واتساب','whatsapp'))return 'support_whatsapp';
     return 'support';
@@ -1518,7 +1585,7 @@ function adminAccount(a,statsMap){
   resetDailyCounters(a);
   const stats=referralStats(a,statsMap);
   const freeRecord=activeFreeVerificationForAccount(a);
-  return {phone:a.phone,name:a.name||'',coins:a.coins,earnedCoins:a.earnedCoins,purchasedCoins:a.purchasedCoins,pendingCoins:a.pendingCoins,
+  return {phone:a.phone,name:a.name||'',refCode:typeof a.refCode==='string'?a.refCode:'',coins:a.coins,earnedCoins:a.earnedCoins,purchasedCoins:a.purchasedCoins,pendingCoins:a.pendingCoins,
     phoneVerified:isVerified(a),
     phoneVerifiedMethod:typeof a.phoneVerifiedMethod==='string'?a.phoneVerifiedMethod:'',
     telegramVerificationPending:!!activeTelegramVerification(a.phone,Date.now(),a.deviceId),
@@ -2625,7 +2692,7 @@ const server=http.createServer(async(req,res)=>{
       if(startMatch){
         const key=telegramTokenHash(startMatch[1]);
         const record=db.telegramVerifications[key];
-        if(!isPlainObject(record)||Number(record.expiresAt)<=now||record.used===true){
+        if(!isPlainObject(record)||record.expired===true||!(Number(record.expiresAt)>now)||record.used===true){
           await reply('رابط الإثبات انتهى أو اتستخدم قبل كده. ارجع للتطبيق ودوس زر إثبات تيليجرام تاني عشان يوصلك رابط جديد.',faqKeyboard);
           return send(req,res,200,{ok:true});
         }
@@ -2656,7 +2723,8 @@ const server=http.createServer(async(req,res)=>{
         const [key,record]=entry;
         const sharedPhone=normalizePhone(contact.phone_number);
         // أي محاولة برقم مختلف تحرق الرابط، فمفيش تخمين ولا كشف بيانات.
-        delete db.telegramVerifications[key];
+        // الحرق بيحتفظ بعدّاد الطلبات اليومي، فالحد اليومي ما يتجاوزش.
+        burnTelegramVerification(key,record);
         if(!sharedPhone||sharedPhone!==record.phone){
           save();
           await reply('الرقم اللي شاركته مش هو رقم حسابك الأساسي، فما اتأكدش حاجة. اتأكد إن تيليجرامك على نفس رقم حسابك، أو أكّد رقمك من واتساب في التطبيق.',faqKeyboard);
@@ -3319,8 +3387,8 @@ const server=http.createServer(async(req,res)=>{
       const subscriberId=String(b.subscriberId||'').replace(/[٠-٩]/g,d=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[\s-]/g,'');
       if(!/^\d{5,20}$/.test(subscriberId))
         return send(req,res,400,{error:service==='landline'?'اكتب رقم الخط الأرضي بكود المحافظة أرقام بس':'اكتب رقم المشترك أو العداد أرقام بس زي ما هو مكتوب على الكارت أو الفاتورة',code:'utility_subscriber_invalid'});
-      const amount=b.amount;
-      if(typeof amount!=='number'||!Number.isFinite(amount)||amount<10||amount>10000||Math.round(amount*100)!==amount*100)
+      const amount=validUtilityAmount(b.amount);
+      if(amount===null)
         return send(req,res,400,{error:'اكتب مبلغ الشحن أو الفاتورة من 10 لحد 10000 جنيه',code:'utility_amount_invalid'});
       const PAYMENT_METHODS=['vodafone_cash','etisalat_cash','orange_cash','we_pay','instapay','bank_wallet','any_other'];
       const paymentMethod=typeof b.paymentMethod==='string'?b.paymentMethod:'';

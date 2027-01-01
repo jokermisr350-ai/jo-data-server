@@ -170,7 +170,7 @@ label{font-weight:700}
       <p class="muted small">إثبات الرقم وحده لا يفتح كوينز الإحالة؛ تظل معلقة حتى 15 نشاطًا مؤكدًا أو أول طلب مدفوع مؤكد.</p>
       <h3>إثبات تيليجرام التلقائي</h3>
       <p class="muted small" id="telegramBotUsers">مستخدمي بوت تيليجرام: — (العدّ من وقت تفعيل العدّاد)</p>
-      <p class="muted small" id="telegramStatus">إثبات تيليجرام بيتم تلقائيًا لما العميل يشارك رقمه من البوت، من غير موافقة منك. الميزة مقفولة لحد ما تحط مفتاح البوت واسم البوت وسر الويب هوك في متغيرات Railway بنفسك.</p>
+      <p class="muted small" id="telegramStatus">إثبات تيليجرام بيتم تلقائيًا لما العميل يشارك رقمه من البوت، من غير موافقة منك، وأكواد تتبع طلباته وحالاتها بتوصله على البوت تلقائيًا. الميزة مقفولة لحد ما تحط مفتاح البوت واسم البوت وسر الويب هوك في متغيرات Railway بنفسك.</p>
       <h3>طلبات إثبات واتساب المجانية</h3>
       <p class="muted small">العميل بيبعت رسالة جاهزة من واتسابه إلى رقم الدعم 01122164070. قبل الموافقة اتأكد من واتساب الأعمال إن رقم المرسل هو رقم الحساب نفسه وإن الكود في الرسالة مطابق للكود الظاهر هنا. لو الرقم أو الكود مختلف، ما توافقش.</p>
       <div id="freeVerificationList"></div>
@@ -700,6 +700,7 @@ function renderAccounts(){
     if(a.duplicateDevice&&a.devicePrimaryPhone)field(g,'الرقم الأساسي للجهاز',a.devicePrimaryPhone);
     if(a.freeVerification)field(g,'كود إثبات واتساب',a.freeVerification.code);
     if(a.phoneVerified&&a.phoneVerifiedMethod==='telegram_contact')field(g,'طريقة الإثبات','تيليجرام تلقائيًا ✅');
+    if(a.telegramLinked)field(g,'إشعارات تيليجرام','مربوط ✅ أكواد التتبع والحالات بتوصله تلقائيًا');
     if(a.telegramVerificationPending&&!a.phoneVerified)field(g,'إثبات تيليجرام','رابط الإثبات اتبعت للعميل ومستني يشارك رقمه ⏳');
     card.appendChild(g);
     var acts=el('div','actions');

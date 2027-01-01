@@ -152,8 +152,8 @@ const CATALOG_SEED_FILE=process.env.CATALOG_SEED_FILE||path.join(__dirname,'cata
 // آلية الإصدار الثابتة: مع كل نسخة جديدة استبدل jo-data.apk وحدّث الرقمين دول
 // في نفس الـCommit/الرفع؛ بعد نشر Railway تُعلن تلقائيًا من /api/app-version
 // برابط الدومين، وتعرضها لوحة المالك للقراءة فقط من غير حفظ يدوي.
-const HOSTED_APK_VERSION_CODE=73;
-const HOSTED_APK_VERSION_NAME='8.2';
+const HOSTED_APK_VERSION_CODE=74;
+const HOSTED_APK_VERSION_NAME='8.3';
 const HOSTED_APK_PATHS=[path.join(__dirname,'jo-data.apk'),path.join(__dirname,'public','jo-data.apk')];
 function hostedApkFile(){return HOSTED_APK_PATHS.find(f=>{try{return fs.statSync(f).isFile();}catch(e){return false;}})||'';}
 const CORS_ALLOWED_ORIGINS=String(process.env.CORS_ALLOWED_ORIGINS||'').split(',').map(s=>s.trim()).filter(Boolean);
@@ -323,6 +323,7 @@ function publicOrder(o){
   delete copy.giftName;
   delete copy.giftMessage;
   delete copy.referralCode;
+  delete copy.telegramNotified;
   delete copy.baseAmount;
   delete copy.markupAmount;
   return copy;
@@ -525,7 +526,7 @@ function emptyCatalog(){
 function freshDb(catalog){
   return {catalog:catalog||emptyCatalog(),accounts:Object.create(null),orders:[],redemptions:[],
     presence:{},activityTransactions:Object.create(null),idempotency:Object.create(null),
-    welcomeGiftDevices:Object.create(null),phoneOtps:Object.create(null),phoneVerificationRequests:Object.create(null),telegramVerifications:Object.create(null),telegramBotUsers:Object.create(null),telegramBotCounterStartedAt:0,pendingRegistrations:Object.create(null),paidOrderConfirmations:Object.create(null),catalogBackup:null,
+    welcomeGiftDevices:Object.create(null),phoneOtps:Object.create(null),phoneVerificationRequests:Object.create(null),telegramVerifications:Object.create(null),telegramLinks:Object.create(null),telegramBotUsers:Object.create(null),telegramBotCounterStartedAt:0,pendingRegistrations:Object.create(null),paidOrderConfirmations:Object.create(null),catalogBackup:null,
     appUpdate:{latestVersionCode:0,latestVersionName:'',downloadUrl:''}};
 }
 function tryLoadJsonFile(file){
@@ -589,6 +590,7 @@ db.welcomeGiftDevices=nullProtoMap(db.welcomeGiftDevices);
 db.phoneOtps=nullProtoMap(db.phoneOtps);
 db.phoneVerificationRequests=nullProtoMap(db.phoneVerificationRequests);
 db.telegramVerifications=nullProtoMap(db.telegramVerifications);
+db.telegramLinks=nullProtoMap(db.telegramLinks);
 db.telegramBotUsers=nullProtoMap(db.telegramBotUsers);
 if(!Number.isFinite(Number(db.telegramBotCounterStartedAt))||Number(db.telegramBotCounterStartedAt)<0)db.telegramBotCounterStartedAt=0;
 db.pendingRegistrations=nullProtoMap(db.pendingRegistrations);
@@ -732,6 +734,21 @@ db.appUpdate=normalizeAppUpdate(db.appUpdate);
         telegramUserId:Number.isSafeInteger(Number(v.telegramUserId))?Number(v.telegramUserId):0,
         telegramChatId:Number.isSafeInteger(Number(v.telegramChatId))?Number(v.telegramChatId):0};
     }
+  }
+  // روابط تيليجرام الدائمة للإشعارات: معرفات مشفرة فقط، وأي شكل غريب يتشال.
+  for(const [key,v] of Object.entries(db.telegramLinks)){
+    const phone=normalizePhone(key);
+    if(!phone||phone!==key||!isPlainObject(v)||v.v!==1||!/^[a-f0-9]{64}$/.test(String(v.deviceHash||''))||
+       typeof v.cipher!=='string'||v.cipher.length<40||v.cipher.length>500){delete db.telegramLinks[key];continue;}
+    db.telegramLinks[key]={v:1,deviceHash:v.deviceHash,cipher:v.cipher,
+      linkedAt:Number(v.linkedAt)||Date.now(),updatedAt:Number(v.updatedAt)||Number(v.linkedAt)||Date.now()};
+  }
+  for(const item of [...db.orders,...db.redemptions]){
+    if(!isPlainObject(item.telegramNotified)){delete item.telegramNotified;continue;}
+    const clean={};
+    for(const [st,at] of Object.entries(item.telegramNotified))
+      if(['pending','confirmed','approved','done','rejected','cancelled'].includes(st)&&Number.isFinite(Number(at)))clean[st]=Number(at);
+    if(Object.keys(clean).length)item.telegramNotified=clean;else delete item.telegramNotified;
   }
   // عدّاد مستخدمي بوت تيليجرام: هاش المعرف بس، من غير اسم أو رقم أو
   // معرف خام. العدّ يبدأ من أول تشغيل للميزة لأن تيليجرام ما بيديش
@@ -1291,6 +1308,101 @@ function telegramApiCall(method,bodyObject){
 function telegramSendMessage(chatId,text,extra){
   return telegramApiCall('sendMessage',Object.assign({chat_id:chatId,text},extra||{}));
 }
+
+// ---------- ربط تيليجرام الدائم وإشعارات الأكواد ----------
+// إثبات الرقم مرة واحدة باختيار العميل واتساب أو تيليجرام. لو اختار
+// تيليجرام وشارك رقمه، نحفظ معرف المستخدم/الشات مشفرين AES-256-GCM
+// بمفتاح مشتق من أسرار السيرفر، عشان أكواد التتبع وحالات الطلب توصله
+// تلقائيًا. المعرفات الخام لا تظهر في اللوحة ولا في أي رد للعميل.
+function telegramLinkKey(){
+  if(!telegramConfigured())return null;
+  return crypto.createHash('sha256').update('jo-data-telegram-link-v1|'+TELEGRAM_BOT_TOKEN+'|'+TELEGRAM_WEBHOOK_SECRET).digest();
+}
+function telegramDeviceHash(deviceId){
+  return crypto.createHash('sha256').update('jo-data-telegram-device|'+String(deviceId||'')).digest('hex');
+}
+function encryptTelegramLink(phone,deviceId,userId,chatId){
+  const key=telegramLinkKey();if(!key)return '';
+  const iv=crypto.randomBytes(12);
+  const cipher=crypto.createCipheriv('aes-256-gcm',key,iv);
+  cipher.setAAD(Buffer.from('jo-data-telegram-link|'+phone));
+  const body=Buffer.concat([cipher.update(JSON.stringify({userId,chatId}),'utf8'),cipher.final()]);
+  return Buffer.concat([iv,cipher.getAuthTag(),body]).toString('base64url');
+}
+function decryptTelegramLink(phone,record){
+  const key=telegramLinkKey();if(!key||!isPlainObject(record))return null;
+  try{
+    const raw=Buffer.from(String(record.cipher||''),'base64url');
+    if(raw.length<45)return null;
+    const decipher=crypto.createDecipheriv('aes-256-gcm',key,raw.subarray(0,12));
+    decipher.setAAD(Buffer.from('jo-data-telegram-link|'+phone));
+    decipher.setAuthTag(raw.subarray(12,28));
+    const data=JSON.parse(Buffer.concat([decipher.update(raw.subarray(28)),decipher.final()]).toString('utf8'));
+    const userId=Number(data.userId),chatId=Number(data.chatId);
+    if(!Number.isSafeInteger(userId)||userId<=0||!Number.isSafeInteger(chatId)||chatId===0)return null;
+    return {userId,chatId};
+  }catch(e){return null;}
+}
+function telegramLinkForAccount(account){
+  if(!account||!isVerified(account)||!account.deviceId)return null;
+  const record=db.telegramLinks[account.phone];
+  if(!isPlainObject(record)||record.deviceHash!==telegramDeviceHash(account.deviceId))return null;
+  return decryptTelegramLink(account.phone,record);
+}
+function linkTelegramAccount(account,deviceId,userId,chatId){
+  if(!account||account.deviceId!==deviceId||!telegramConfigured())return false;
+  userId=Number(userId);chatId=Number(chatId);
+  if(!Number.isSafeInteger(userId)||userId<=0||!Number.isSafeInteger(chatId)||chatId===0)return false;
+  // حساب تيليجرام واحد لرقم JO Data واحد: لا نسرق ربط رقم تاني ولا نكشف وجوده.
+  for(const [phone,record] of Object.entries(db.telegramLinks)){
+    if(phone===account.phone)continue;
+    const other=decryptTelegramLink(phone,record);
+    if(other&&other.userId===userId)return false;
+  }
+  const cipher=encryptTelegramLink(account.phone,deviceId,userId,chatId);
+  if(!cipher)return false;
+  const old=db.telegramLinks[account.phone];
+  db.telegramLinks[account.phone]={v:1,deviceHash:telegramDeviceHash(deviceId),cipher,
+    linkedAt:isPlainObject(old)&&Number(old.linkedAt)?Number(old.linkedAt):Date.now(),updatedAt:Date.now()};
+  return true;
+}
+function deleteTelegramLinkForPhone(phone){delete db.telegramLinks[normalizePhone(phone)];}
+const TELEGRAM_ORDER_STATUS_AR={pending:'قيد مراجعة الدفع ⏳',confirmed:'تم تأكيد الطلب ✅',
+  approved:'تمت الموافقة وجاري التنفيذ ✅',done:'تم التنفيذ 🎉',rejected:'تم رفض الطلب ❌',cancelled:'تم إلغاء الطلب ❌'};
+function telegramOrderMessage(item,isRedemption){
+  const status=TELEGRAM_ORDER_STATUS_AR[item.status]||item.status;
+  const title=isRedemption?'طلب استبدال الكوينز':'طلبك في JO Data';
+  const detail=isRedemption?'استبدال كوينز برصيد':String(item.bundle||item.serviceName||'طلب JO Data').slice(0,160);
+  let extra='';
+  if(item.status==='pending')extra=isRedemption?'\nهنبعتلك تحديث هنا أول ما الحالة تتغير.':'\nالتنفيذ بعد التأكد إن التحويل وصل، وهنبعتلك تحديث هنا أول ما الحالة تتغير.';
+  else if(item.status==='rejected'||item.status==='cancelled')extra='\nلو كنت حوّلت فعلًا، كلّمنا واتساب بكود التتبع عشان نراجع التحويل.';
+  return 'JO Data 👑\n'+title+'\n'+detail+'\n\nهذا كود تتبع الطلب\n'+item.id+'\n\nحالة الطلب: '+status+extra;
+}
+// إرسال مرة واحدة لكل حالة: العلامة تتحفظ قبل الإرسال ضد التكرار، ولو
+// فشل الإرسال تتمسح عشان إعادة نفس الحالة من اللوحة تحاول تاني. لا
+// إرسال لغير المرتبط، ولا لطلب اتعمل من جهاز غير جهاز صاحب الحساب.
+function notifyTelegramOrder(item,accountPhone,isRedemption){
+  try{
+    if(!telegramConfigured()||!isPlainObject(item)||!item.id)return false;
+    const account=findAccount(normalizePhone(accountPhone));
+    if(!account)return false;
+    ensureAccountFields(account);
+    if(!isRedemption&&item.deviceId&&item.deviceId!==account.deviceId)return false;
+    const link=telegramLinkForAccount(account);
+    if(!link)return false;
+    if(!isPlainObject(item.telegramNotified))item.telegramNotified={};
+    if(item.telegramNotified[item.status])return false;
+    item.telegramNotified[item.status]=Date.now();save();
+    telegramSendMessage(link.chatId,telegramOrderMessage(item,isRedemption)).then(ok=>{
+      if(!ok){delete item.telegramNotified[item.status];try{save();}catch(e){}}
+    }).catch(()=>{delete item.telegramNotified[item.status];try{save();}catch(e){}});
+    return true;
+  }catch(e){return false;}
+}
+function notifyTelegramNewOrder(order){
+  const payer=normalizePhone(order.payerPhone)||normalizePhone(order.accountPhone)||normalizePhone(order.phone);
+  return notifyTelegramOrder(order,payer,false);
+}
 // زرار قائمة الأوامر في شات البوت: العميل يدوس الزرار ويختار الأمر
 // بدل ما يكتبه. بيتنادى مرة واحدة بس عند إقلاع السيرفر، ولو تيليجرام
 // مش مهيأ أو النداء فشل، السيرفر بيكمل عادي وإثبات الرقم والرد على
@@ -1348,7 +1460,7 @@ const TELEGRAM_FAQ_TEXTS={
   services_electricity:'💡 الكهرباء\nمن قسم «خدمات» في التطبيق اختار الكهرباء وشركتك، واكتب بياناتك صح. المبلغ النهائي هيتأكد معاك قبل التنفيذ. رسوم خدمة JO Data نص جنيه (0.5 جنيه) ثابتة على طلبات الخدمات، وبتظهر في تفصيل الإجمالي قبل تأكيد الطلب: مبلغ الخدمة أو الفاتورة + 0.5 = الإجمالي اللي هتدفعه. مثال: فاتورة 19.5 جنيه إجماليها 20 جنيه. الرسوم واضحة قدامك قبل التأكيد، بدون أي مفاجآت 👑',
   services_water:'💧 المياه\nمن قسم «خدمات» في التطبيق اختار المياه وشركتك، واكتب بياناتك صح. المبلغ النهائي هيتأكد معاك قبل التنفيذ. رسوم خدمة JO Data نص جنيه (0.5 جنيه) ثابتة على طلبات الخدمات، وبتظهر في تفصيل الإجمالي قبل تأكيد الطلب: مبلغ الخدمة أو الفاتورة + 0.5 = الإجمالي اللي هتدفعه. مثال: فاتورة 19.5 جنيه إجماليها 20 جنيه. الرسوم واضحة قدامك قبل التأكيد، بدون أي مفاجآت 👑',
   services_landline:'☎️ خط أرضي ونت أرضي\nمن قسم «خدمات» في التطبيق اختار الخط الأرضي والنت الأرضي وشركتك، واكتب الرقم صح. المبلغ النهائي هيتأكد معاك قبل التنفيذ. رسوم خدمة JO Data نص جنيه (0.5 جنيه) ثابتة على طلبات الخدمات، وبتظهر في تفصيل الإجمالي قبل تأكيد الطلب: مبلغ الخدمة أو الفاتورة + 0.5 = الإجمالي اللي هتدفعه. مثال: فاتورة 19.5 جنيه إجماليها 20 جنيه. الرسوم واضحة قدامك قبل التأكيد، بدون أي مفاجآت 👑',
-  tracking_status:'🔎 حالة الطلب\nحالة طلبك بتبان في التطبيق في طلباتك. عشان خصوصيتك، البوت مش بيعرض بيانات أي طلب هنا. ولو عايز تلغي طلبك أو محتاج مساعدة، كلّم الدعم واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+' وابعت كود تتبع الطلب بس.',
+  tracking_status:'🔎 حالة الطلب\nلو ربطت تيليجرام من التطبيق، كود تتبع كل طلب جديد وتحديثات حالته هيوصلوك هنا تلقائيًا. وحالة طلبك بتبان كمان في التطبيق في طلباتك. عشان خصوصيتك، البوت مش بيعرض بيانات طلب قديم هنا. ولو عايز تلغي طلبك أو محتاج مساعدة، كلّم الدعم واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+' وابعت كود تتبع الطلب بس.',
   tracking_code:'🧾 كود التتبع\nكود تتبع الطلب بيظهرلك في التطبيق بعد ما تعمل الطلب، احتفظ بيه دايمًا. لو ضاع منك، هتلاقي طلبك في التطبيق، أو كلّم الدعم واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+' من رقمك.',
   tracking_late:'⏳ الطلب اتأخر\nالطلب بيتنفذ بعد مراجعة وتأكيد وصول التحويل، فاتأكد إنك حوّلت المبلغ بالظبط زي ما التطبيق موضّح. لو عدى وقت طويل، كلّم الدعم واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+' وابعت كود تتبع الطلب بس، من غير أي رقم سري.',
   cancel_vodafone:'🚫 إلغاء فودافون\nالكود الرسمي لإدارة باقتك وعروض الإلغاء في فودافون: *2000#\nالعرض حسب خطك وباقتك ومش مضمون لكل الخطوط. ومتديش أي كود أو رقم سري لحد بيكلمك على إنه من الشركة.',
@@ -1506,7 +1618,7 @@ function publicAccount(a){
   // منقّاة في ensureAccountFields، وبلا أي معرّف جهاز أو سر في الرد.
   return {phone:a.phone,name:a.name||'',coins:a.coins,earnedCoins:a.earnedCoins,purchasedCoins:a.purchasedCoins,pendingCoins:a.pendingCoins,refCode:a.refCode,
     referrals:a.referrals,invitedCount:stats.invitedCount,pendingReferralCount:stats.pendingCount,
-    referralStats:stats,phoneVerified:isVerified(a),whatsappOtpAvailable:whatsappOtpConfigured(),freeWhatsappVerificationAvailable:true,telegramVerificationAvailable:telegramConfigured(),phoneVerificationPending:!!activeFreeVerificationForAccount(a),
+    referralStats:stats,phoneVerified:isVerified(a),whatsappOtpAvailable:whatsappOtpConfigured(),freeWhatsappVerificationAvailable:true,telegramVerificationAvailable:telegramConfigured(),telegramLinked:!!telegramLinkForAccount(a),phoneVerificationPending:!!activeFreeVerificationForAccount(a),
     confirmedActivity:a.confirmedActivity,
     activityId:a.activityId,dailyEarned:a.dailyEarned,dailyEarnedDate:a.dailyEarnedDate,
     activityToday:a.activityToday,wheelSpinsToday:a.wheelSpinsToday,
@@ -1588,7 +1700,7 @@ function adminAccount(a,statsMap){
   return {phone:a.phone,name:a.name||'',refCode:typeof a.refCode==='string'?a.refCode:'',coins:a.coins,earnedCoins:a.earnedCoins,purchasedCoins:a.purchasedCoins,pendingCoins:a.pendingCoins,
     phoneVerified:isVerified(a),
     phoneVerifiedMethod:typeof a.phoneVerifiedMethod==='string'?a.phoneVerifiedMethod:'',
-    telegramVerificationPending:!!activeTelegramVerification(a.phone,Date.now(),a.deviceId),
+    telegramVerificationPending:!!activeTelegramVerification(a.phone,Date.now(),a.deviceId),telegramLinked:!!telegramLinkForAccount(a),
     freeVerification:freeRecord?{code:freeRecord.code,createdAt:new Date(freeRecord.createdAt).toISOString(),
       expiresAt:new Date(freeRecord.expiresAt).toISOString()}:null,
     confirmedActivity:a.confirmedActivity,referrals:a.referrals,
@@ -2574,8 +2686,8 @@ const server=http.createServer(async(req,res)=>{
         return send(req,res,404,{error:'افتح حساب الكوينز برقمك من جهازك الأول',code:'account_not_found'});
       if(boundAccount){
         ensureAccountFields(boundAccount);
-        if(isVerified(boundAccount))
-          return send(req,res,200,{ok:true,alreadyVerified:true,account:publicAccount(boundAccount)});
+        if(isVerified(boundAccount)&&telegramLinkForAccount(boundAccount))
+          return send(req,res,200,{ok:true,alreadyVerified:true,telegramLinked:true,account:publicAccount(boundAccount)});
         if(duplicateDeviceInfo(boundAccount).duplicateNeedsOwnerDecision)
           return send(req,res,409,{error:'الحساب ده مكرر من نفس الجهاز ومحتاج قرار صاحب المتجر الأول، كلّمنا واتساب وهنساعدك',code:'duplicate_device_needs_decision'});
       }
@@ -2747,8 +2859,8 @@ const server=http.createServer(async(req,res)=>{
             await reply('رقمك اتأكد، بس الحساب مربوط بجهاز تاني. كلّمنا واتساب وهنساعدك تربطه بجهازك.',faqKeyboard);
             return send(req,res,200,{ok:true});
           }
-          save();
-          await reply('رقمك اتأكد ✓ ارجع لتطبيق JO Data وهتلاقي حسابك جاهز والدفع بالكوينز مفتوح. ولو عندك سؤال، اختار من الأزرار اللي تحت.',faqKeyboard);
+          const linked=linkTelegramAccount(done.account,deviceId,fromId,chatId);save();
+          await reply('رقمك اتأكد ✓ ارجع لتطبيق JO Data وهتلاقي حسابك جاهز والدفع بالكوينز مفتوح.'+(linked?' أكواد تتبع طلباتك وحالاتها هتوصلك هنا على تيليجرام تلقائيًا 👑':'')+' ولو عندك سؤال، اختار من الأزرار اللي تحت.',faqKeyboard);
           return send(req,res,200,{ok:true});
         }
         ensureAccountFields(boundAccount);
@@ -2757,11 +2869,13 @@ const server=http.createServer(async(req,res)=>{
           await reply('الحساب ده محتاج مراجعة صاحب المتجر الأول. كلّمنا واتساب وهنساعدك.',faqKeyboard);
           return send(req,res,200,{ok:true});
         }
-        boundAccount.phoneVerified=true;boundAccount.verifiedAt=new Date().toISOString();
-        boundAccount.phoneVerifiedMethod='telegram_contact';
+        const wasVerified=isVerified(boundAccount);
+        boundAccount.phoneVerified=true;if(!wasVerified)boundAccount.verifiedAt=new Date().toISOString();
+        if(!wasVerified)boundAccount.phoneVerifiedMethod='telegram_contact';
+        const linked=linkTelegramAccount(boundAccount,deviceId,fromId,chatId);
         deleteFreeVerificationsForPhone(phone);delete db.phoneOtps[phone];
         tryUnlockReferral(boundAccount);tryUnlockReferralsForOwner(boundAccount);save();
-        await reply('رقمك اتأكد ✓ ارجع لتطبيق JO Data وهتلاقي الدفع بالكوينز مفتوح لحسابك. ولو عندك سؤال، اختار من الأزرار اللي تحت.',faqKeyboard);
+        await reply((wasVerified?'تيليجرام اتربط بحسابك ✓':'رقمك اتأكد ✓ ارجع لتطبيق JO Data وهتلاقي الدفع بالكوينز مفتوح لحسابك.')+(linked?' أكواد تتبع طلباتك وحالاتها هتوصلك هنا على تيليجرام تلقائيًا 👑':' معرفناش نربط الإشعارات دلوقتي، كلّمنا واتساب وهنساعدك.')+' ولو عندك سؤال، اختار من الأزرار اللي تحت.',faqKeyboard);
         return send(req,res,200,{ok:true});
       }
       // أسئلة نصية حرة، وغير النصي يترد عليه بأدب مع القائمة.
@@ -2980,7 +3094,7 @@ const server=http.createServer(async(req,res)=>{
       const alreadyVerified=isVerified(a);
       a.phoneVerified=true;
       if(!alreadyVerified){a.verifiedAt=new Date().toISOString();a.phoneVerifiedMethod='owner_manual';}
-      deleteFreeVerificationsForPhone(a.phone);deleteTelegramVerificationsForPhone(a.phone);delete db.phoneOtps[a.phone];
+      deleteFreeVerificationsForPhone(a.phone);deleteTelegramVerificationsForPhone(a.phone);deleteTelegramLinkForPhone(a.phone);delete db.phoneOtps[a.phone];
       tryUnlockReferral(a);tryUnlockReferralsForOwner(a);save();
       return send(req,res,200,{ok:true,alreadyVerified,account:adminAccount(a)});
     }
@@ -3012,7 +3126,7 @@ const server=http.createServer(async(req,res)=>{
         }
         // إلغاء كل صور الإثبات القديمة أيضًا، وإلا أعادها ensureAccountFields من deviceVerified/verified.
         acc.phoneVerified=false;acc.deviceVerified=false;acc.verified=false;
-        acc.verifiedAt='';acc.phoneVerifiedRevokedAt=new Date().toISOString();delete db.phoneOtps[acc.phone];deleteFreeVerificationsForPhone(acc.phone);deleteTelegramVerificationsForPhone(acc.phone);
+        acc.verifiedAt='';acc.phoneVerifiedRevokedAt=new Date().toISOString();delete db.phoneOtps[acc.phone];deleteFreeVerificationsForPhone(acc.phone);deleteTelegramVerificationsForPhone(acc.phone);deleteTelegramLinkForPhone(acc.phone);
         save();
         return send(req,res,200,{ok:true,unbound:true,phone:acc.phone,deviceId:'',
           previousDeviceId:acc.previousDeviceId||'',deviceUnboundAt:acc.deviceUnboundAt,
@@ -3034,7 +3148,7 @@ const server=http.createServer(async(req,res)=>{
       acc.deviceReboundAt=new Date().toISOString();
       // أي طلب إثبات مربوط بالجهاز القديم يموت مع تغيير الجهاز، فلا يظهر
       // في اللوحة كود قديم لا يمكن الموافقة عليه ولا يلخبط العميل.
-      if(deviceChanged){delete db.phoneOtps[acc.phone];deleteFreeVerificationsForPhone(acc.phone);deleteTelegramVerificationsForPhone(acc.phone);}
+      if(deviceChanged){delete db.phoneOtps[acc.phone];deleteFreeVerificationsForPhone(acc.phone);deleteTelegramVerificationsForPhone(acc.phone);deleteTelegramLinkForPhone(acc.phone);}
       save();
       return send(req,res,200,{ok:true,phone:acc.phone,deviceId:newDeviceId,account:adminAccount(acc)});
     }
@@ -3423,7 +3537,7 @@ const server=http.createServer(async(req,res)=>{
         status:'pending',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
       db.orders.unshift(o);
       idempotencyRecord(idemScope,idemKey,'order',o.id,phone,fingerprint);
-      save();
+      save();notifyTelegramNewOrder(o);
       return send(req,res,201,{order:publicOrder(o)});
     }
     if(p==='/api/orders'&&req.method==='POST'){
@@ -3562,12 +3676,12 @@ const server=http.createServer(async(req,res)=>{
         status:'pending',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
       db.orders.unshift(o);
       idempotencyRecord(idemScope,idemKey,'order',o.id,phone,orderFingerprint);
-      save();
+      save();notifyTelegramNewOrder(o);
       return send(req,res,201,{order:publicOrder(o)});
     }
     if(p==='/api/orders'&&req.method==='GET'){
       if(!(await requireOwner(req,res)))return;
-      return send(req,res,200,{orders:db.orders.map(o=>{const c=Object.assign({},o);delete c.deviceId;delete c.ipHash;return c;})});
+      return send(req,res,200,{orders:db.orders.map(o=>{const c=Object.assign({},o);delete c.deviceId;delete c.ipHash;delete c.telegramNotified;return c;})});
     }
     const om=p.match(/^\/api\/orders\/([\w-]+)\/status$/);
     if(om&&req.method==='POST'){
@@ -3644,9 +3758,9 @@ const server=http.createServer(async(req,res)=>{
         if(acc)ensureAccountFields(acc);
         refreshPaidOrderFlagForPhone(o.phone);
       }
-      save();
+      save();notifyTelegramNewOrder(o);
       // نفس تنقية قائمة الطلبات: معرّف الجهاز وبصمة الـIP لا يخرجان حتى للمالك.
-      const orderOut=Object.assign({},o);delete orderOut.deviceId;delete orderOut.ipHash;
+      const orderOut=Object.assign({},o);delete orderOut.deviceId;delete orderOut.ipHash;delete orderOut.telegramNotified;
       return send(req,res,200,{order:orderOut});
     }
     // استبدال الكوينز برصيد: جهاز مسجل + رقم مُثبت + حجز فوري (20 كوينز = 1 جنيه، من 100 كوينز)
@@ -3699,7 +3813,7 @@ const server=http.createServer(async(req,res)=>{
         coinsRefunded:false,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
       db.redemptions.unshift(r);
       idempotencyRecord(idemScope,idemKey,'redemption',r.id,a.phone,redeemFingerprint);
-      save();
+      save();notifyTelegramOrder(r,a.phone,true);
       return send(req,res,201,{redemption:r,balance:a.coins});
     }
     // إلغاء العميل لاستبدال معلق من جهازه المسجل: رد الكوينز مرة واحدة.
@@ -3722,7 +3836,7 @@ const server=http.createServer(async(req,res)=>{
         return send(req,res,409,{error:'الاستبدال ده مش معلق ومش قابل للإلغاء من التطبيق',code:'redemption_not_pending',status:r.status});
       r.status='cancelled';r.updatedAt=new Date().toISOString();
       if(!r.coinsRefunded){refundEarnedCoins(a,r.coins);r.coinsRefunded=true;}
-      save();
+      save();notifyTelegramOrder(r,a.phone,true);
       return send(req,res,200,{ok:true,redemption:r,balance:a.coins});
     }
     const rm=p.match(/^\/api\/redeem\/([\w-]+)\/status$/);
@@ -3745,12 +3859,12 @@ const server=http.createServer(async(req,res)=>{
         if(acc){refundEarnedCoins(acc,r.coins);}
         r.coinsRefunded=true;
       }
-      save();
+      save();notifyTelegramOrder(r,r.phone,true);
       return send(req,res,200,{redemption:r});
     }
     if(p==='/api/redemptions'&&req.method==='GET'){
       if(!(await requireOwner(req,res)))return;
-      return send(req,res,200,{redemptions:db.redemptions});
+      return send(req,res,200,{redemptions:db.redemptions.map(r=>{const c=Object.assign({},r);delete c.telegramNotified;return c;})});
     }
     // صفحة رابط الإحالة العام: زر التحميل من إعداد تحديث التطبيق في اللوحة، أو APP_DOWNLOAD_URL احتياطيًا.
     const refMatch=p.match(/^\/ref\/([A-Za-z0-9-]+)$/);

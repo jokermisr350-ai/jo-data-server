@@ -225,7 +225,7 @@ label{font-weight:700}
     <section id="tab-catalog" class="card hidden" aria-labelledby="catalogTitle">
       <h2 id="catalogTitle">نشر الكتالوج (باقات وعروض وأكواد)</h2>
       <div class="warn"><strong>تحذير:</strong> النشر بيبدّل الكتالوج عند كل العملاء فورًا. راجع الفحص قبل النشر، وما تنشرش لو ظهر أي خطأ.</div>
-      <p class="muted small">أسعار الكتالوج دي هي السعر النهائي اللي العميل يدفعه: أسعار الملفين شاملة الضريبة المظبوطة وبعدها خصم JO Data نص جنيه من كل حاجة أقل من 200 جنيه وجنيه من الكبيرة 200 أو أكتر، في الشركات الأربعة كلها (92 رصيد صافي إجماليها 131.5 قبل الخصم و131 بعده). ما تزودش ضريبة أو زيادة تاني فوقها وما تخصمش الخصم مرتين؛ لو سعر الشركة اتغير، احسب ضريبته الصح الأول (شحن مسبق: الصافي ÷ 0.70، فاتورة: ×1.08×1.14، داتا/منزلي: ×1.14، فكة/شحن رصيد: بسعره الشامل) وقرّب لأقرب نص جنيه لفوق، وبعدين انقص الخصم واكتب الناتج.</p>
+      <p class="muted small">أسعار الكتالوج دي هي السعر النهائي اللي العميل يدفعه: أسعار شاملة الضريبة المظبوطة وبعدها خصم JO Data الآمن المكتوب برقمه في كل كارت، وهو دايمًا أقل من عمولتك حوالي 0.6% من الإجمالي (لحد 0.5 جنيه للصغيرة أقل من 100، ولحد 0.75 للمتوسطة من 100 لأقل من 200، ولحد 1 للكبيرة 200 أو أكتر)، فمكسب كل طلب موجب. الخدمات عليها رسم خدمة معلن 0.5 جنيه والتنفيذ بالمبلغ الكامل. ما تزودش ضريبة أو زيادة تاني فوقها وما تخصمش الخصم مرتين؛ لو سعر الشركة اتغير، احسب ضريبته الصح الأول (شحن مسبق: الصافي ÷ 0.70، فاتورة: ×1.08×1.14، خط داتا اتصالات: الصافي ÷ 0.70، منزلي: ×1.14، فكة/شحن رصيد: بسعره الشامل) وقرّب لأقرب نص جنيه لفوق، وبعدين انقص الخصم الآمن (أقل من 0.6% من الإجمالي، مقرب لتحت لأقرب 5 قروش) واكتب الناتج.</p>
       <p class="muted small" id="catalogMeta">لسه ما اتحمّلش الكتالوج الحالي.</p>
       <textarea id="cat" spellcheck="false" aria-label="JSON الكتالوج"></textarea>
       <div class="row" style="margin-top:10px">
@@ -252,7 +252,7 @@ label{font-weight:700}
 <script>
 'use strict';
 /* ===== الحالة: التوكن في ذاكرة الصفحة فقط، ولا يُخزَّن في المتصفح إطلاقًا ===== */
-var state={token:'',orders:[],redemptions:[],accounts:[],busy:false,catalogDirty:false,orderFilter:'all',redFilter:'all',accFilter:'all'};
+var state={token:'',orders:[],redemptions:[],accounts:[],pendingRegistrations:[],busy:false,catalogDirty:false,orderFilter:'all',redFilter:'all',accFilter:'all'};
 var CARRIERS={vodafone:'فودافون',etisalat:'اتصالات',orange:'أورانج',we:'WE'};
 var STATUS={pending:'معلق ⏳',confirmed:'مؤكد ✅',approved:'معتمد ✅',done:'تم التنفيذ ✔️',cancelled:'ملغي ❌',rejected:'مرفوض ❌'};
 
@@ -369,6 +369,7 @@ function loadAll(silent){
     state.orders=Array.isArray(rs[0].data.orders)?rs[0].data.orders:[];
     state.redemptions=Array.isArray(rs[1].data.redemptions)?rs[1].data.redemptions:[];
     state.accounts=Array.isArray(rs[2].data.accounts)?rs[2].data.accounts:[];
+    state.pendingRegistrations=Array.isArray(rs[2].data.pendingRegistrations)?rs[2].data.pendingRegistrations:[];
     $('ordersRaw').textContent=JSON.stringify(rs[0].data,null,2);
     $('redsRaw').textContent=JSON.stringify(rs[1].data,null,2);
     $('accountsRaw').textContent=JSON.stringify(rs[2].data,null,2);
@@ -384,10 +385,10 @@ function renderSummary(){
   var po=state.orders.filter(function(o){return o.status==='pending';}).length;
   var pr=state.redemptions.filter(function(r){return r.status==='pending';}).length;
   var ua=state.accounts.filter(function(a){return !a.phoneVerified;}).length;
-  var fv=state.accounts.filter(function(a){return a.freeVerification;}).length;
+  var fv=state.accounts.concat(state.pendingRegistrations).filter(function(a){return a.freeVerification;}).length;
   setBadge('badgeOrders',po);setBadge('badgeReds',pr);setBadge('badgeAccounts',fv);
   var s=$('summary');s.replaceChildren();
-  [[po,'طلب معلق'],[pr,'استبدال معلق'],[fv,'طلب إثبات واتساب'],[ua,'حساب منتظر إثبات'],[state.accounts.length,'حساب مسجل']]
+  [[po,'طلب معلق'],[pr,'استبدال معلق'],[fv,'طلب إثبات واتساب'],[ua,'حساب منتظر إثبات'],[state.pendingRegistrations.length,'تسجيل منتظر إثبات'],[state.accounts.length,'حساب مسجل']]
   .forEach(function(pair){
     var box=el('div','box');box.appendChild(el('div','num',pair[0]));box.appendChild(el('div','muted small',pair[1]));s.appendChild(box);
   });
@@ -419,7 +420,7 @@ function orderSummaryLines(o,verb,next){
   if(o.paymentMethod)lines.push('طريقة الدفع: '+o.paymentMethod);
   if(o.note)lines.push('ملاحظة العميل: '+o.note);
   if(o.gift)lines.push('دي هدية'+(o.giftName?' لـ'+o.giftName:'')+(o.payerPhone?' — من حساب '+o.payerPhone:'')+(o.giftMessage?' — رسالة الهدية: '+o.giftMessage:''));
-  if(o.type==='utility')lines.push('ده طلب خدمة: '+(o.serviceName||'')+' — '+(o.kindName||'')+' — الشركة: '+(o.company||'—')+' — رقم المشترك/العداد/الخط: '+(o.subscriberId||'—')+'. مبلغ التنفيذ الأساسي: '+money(o.baseAmount!=null?o.baseAmount:o.price)+' — الإجمالي اللي العميل يدفعه: '+money(o.price)+(o.markupAmount!=null?(Number(o.markupAmount)<0?' — خصم JO Data للعميل: '+money(Math.abs(o.markupAmount)):' — زيادة قديمة فوق المبلغ: '+money(o.markupAmount)):'')+'. نفّذ بمبلغ التنفيذ الأساسي بعد تأكيد وصول الإجمالي اللي العميل دفعه، وراجع رسوم الشركة مع العميل قبل التنفيذ، ومفيش شحن تلقائي.');
+  if(o.type==='utility')lines.push('ده طلب خدمة: '+(o.serviceName||'')+' — '+(o.kindName||'')+' — الشركة: '+(o.company||'—')+' — رقم المشترك/العداد/الخط: '+(o.subscriberId||'—')+'. مبلغ التنفيذ الأساسي: '+money(o.baseAmount!=null?o.baseAmount:o.price)+' — الإجمالي اللي العميل يدفعه: '+money(o.price)+(o.markupAmount!=null?(Number(o.markupAmount)<0?' — خصم JO Data للعميل: '+money(Math.abs(o.markupAmount)):Number(o.markupAmount)>0?' — رسم خدمة JO Data: '+money(o.markupAmount):''):'')+'. نفّذ بمبلغ التنفيذ الأساسي بعد تأكيد وصول الإجمالي اللي العميل دفعه، وراجع رسوم الشركة مع العميل قبل التنفيذ، ومفيش شحن تلقائي.');
   if(o.type==='coin-topup')lines.push('ده طلب شحن كوينز: التأكيد بيضيف '+(o.packCoins||0)+' كوينز لحساب العميل، وإلغاء المؤكد بيخصمها. ما تأكدش غير بعد وصول التحويل فعلًا.');
   if(next==='done')lines.push('⚠️ «تم التنفيذ» حالة نهائية: بعدها مش هينفع إلغاء الطلب ولا رد كوينز'+(o.type==='coin-topup'?' ولا خصم كوينز الشحن':'')+' من اللوحة. علّمها بس بعد ما التنفيذ يتم فعلًا.');
   if(o.payWith==='coins')lines.push('ملحوظة: إلغاء/رفض طلب الكوينز بيرجّع الكوينز المحجوزة للعميل مرة واحدة.');
@@ -456,7 +457,7 @@ function renderOrders(){
     field(g,'الشركة',o.type==='coin-topup'?'شحن كوينز':o.type==='utility'?(o.company||o.serviceName||'خدمة'):(CARRIERS[String(o.carrierKey||o.carrier||'').toLowerCase()]||o.carrierName||o.carrier));
     field(g,o.type==='utility'?'الخدمة':'الباقة',o.bundle);
     if(o.type==='utility'){field(g,'نوع الطلب',o.kindName);field(g,'رقم المشترك/العداد/الخط الأرضي',o.subscriberId,'code');field(g,'رقم موبايل العميل',o.phone);}
-    if(o.type==='utility'&&o.baseAmount!=null){field(g,'مبلغ التنفيذ الأساسي',money(o.baseAmount));field(g,Number(o.markupAmount||0)<0?'خصم JO Data للعميل':'زيادة قديمة فوق المبلغ',money(Math.abs(o.markupAmount||0)));field(g,'الإجمالي اللي العميل يدفعه',money(o.price));}
+    if(o.type==='utility'&&o.baseAmount!=null){field(g,'مبلغ التنفيذ الأساسي',money(o.baseAmount));if(Number(o.markupAmount||0)!==0)field(g,Number(o.markupAmount)<0?'خصم JO Data للعميل':'رسم خدمة JO Data',money(Math.abs(o.markupAmount)));field(g,'الإجمالي اللي العميل يدفعه',money(o.price));}
     else field(g,o.type==='utility'?'المبلغ المطلوب (النهائي والرسوم يتأكدوا قبل التنفيذ)':'السعر النهائي',money(o.price));
     field(g,'نوع الدفع',o.payWith==='coins'?('كوينز ('+(o.coinsHeld||0)+' محجوزة'+(o.coinsRefunded?' — رجعت للعميل':'')+')'):'نقدي/تحويل');
     if(o.type==='coin-topup')field(g,'شحن كوينز',(o.packCoins||0)+' كوينز');
@@ -550,9 +551,9 @@ function approveFreeVerification(a){
     if(!yes)return;
     return runAction(function(){
       return api('/api/phone-verification/free-requests/'+encodeURIComponent(a.phone)+'/approve',
-        {method:'POST',body:{senderMatchesAccount:true,codeMatchesRequest:true}})
+        {method:'POST',body:{senderMatchesAccount:true,codeMatchesRequest:true,code:a.freeVerification.code}})
       .then(function(res){
-        if(res.ok){toast('تم إثبات رقم '+a.phone+' ✓ كوينز الإحالة تظل معلقة حتى شرط الفتح.','ok');return loadAll(true);}
+        if(res.ok){toast('تم إثبات رقم '+a.phone+' ✓ الحساب اتربط بجهازه، وكوينز الإحالة تظل معلقة حتى شرط الفتح.','ok');return loadAll(true);}
         toast(errText(res,'طلب الإثبات'),'err');
       });
     });
@@ -565,7 +566,7 @@ function rejectFreeVerification(a){
     'أيوه، ارفض الطلب',true).then(function(yes){
     if(!yes)return;
     return runAction(function(){
-      return api('/api/phone-verification/free-requests/'+encodeURIComponent(a.phone)+'/reject',{method:'POST',body:{}})
+      return api('/api/phone-verification/free-requests/'+encodeURIComponent(a.phone)+'/reject',{method:'POST',body:{code:a.freeVerification.code}})
       .then(function(res){
         if(res.ok){toast('اترفض طلب إثبات '+a.phone+'.','ok');return loadAll(true);}
         toast(errText(res,'طلب الإثبات'),'err');
@@ -576,7 +577,7 @@ function rejectFreeVerification(a){
 function renderFreeVerifications(){
   var box=$('freeVerificationList');if(!box)return;
   box.replaceChildren();
-  var list=state.accounts.filter(function(a){return a.freeVerification&&!a.phoneVerified;});
+  var list=state.accounts.concat(state.pendingRegistrations).filter(function(a){return a.freeVerification&&!a.phoneVerified;});
   if(!list.length){box.appendChild(el('div','empty','لا توجد طلبات إثبات واتساب مجانية مستنية موافقتك.'));return;}
   list.forEach(function(a){
     var card=el('article','item');
@@ -584,7 +585,7 @@ function renderFreeVerifications(){
     var left=el('span');left.appendChild(el('span','phone',a.phone||'—'));
     if(a.name)left.appendChild(document.createTextNode(' — '+a.name));
     head.appendChild(left);
-    head.appendChild(el('span','status pending','مستني مطابقة واتساب ⏳'));
+    head.appendChild(el('span','status pending',a.pendingRegistration?(a.existingAccount?'حساب موجود — هيتربط بجهازه بعد الإثبات ⏳':'تسجيل جديد — هيتنشئ ويتربط بعد الإثبات ⏳'):'مستني مطابقة واتساب ⏳'));
     card.appendChild(head);
     var g=el('div','grid');
     field(g,'كود الإثبات',a.freeVerification.code);
@@ -626,7 +627,7 @@ function rebindDevice(rawPhone,rawDevice){
   if(!phone){toast('الرقم غير صحيح: اكتب رقم موبايل مصري من 11 رقمًا يبدأ بـ01.','err');return;}
   var lines=['رقم العميل: '+phone,
     deviceId?('معرّف الجهاز الجديد: '+deviceId):'من غير معرّف جهاز جديد: فك ربط الجهاز الحالي عشان العميل يسجّل من جهازه الجديد.',
-    'اتأكد من هوية العميل قبل فك الربط، لأن أي حد معاه الرقم ممكن يسجّل بعده.'];
+    'اتأكد من هوية العميل قبل فك الربط. بعد فك الربط العميل هيثبت رقمه من واتساب رقمه نفسه الأول، وبعد موافقتك على الإثبات الحساب هيتربط بجهازه الجديد بنفس كوينزه.'];
   return confirmAction('تأكيد إعادة ربط الجهاز',lines,'أيوه، أعد الربط',true).then(function(yes){
     if(!yes)return;
     return runAction(function(){

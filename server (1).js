@@ -1165,12 +1165,12 @@ function pruneTelegramVerifications(now){
   }
 }
 // رد البوت على تيليجرام بس؛ المفتاح في العنوان ولا يُطبع أبدًا في اللوج.
-function telegramSendMessage(chatId,text,extra){
+function telegramApiCall(method,bodyObject){
   return new Promise((resolve)=>{
     let url;
-    try{url=new URL(TELEGRAM_API_BASE_URL+'/bot'+TELEGRAM_BOT_TOKEN+'/sendMessage');}
+    try{url=new URL(TELEGRAM_API_BASE_URL+'/bot'+TELEGRAM_BOT_TOKEN+'/'+method);}
     catch(e){resolve(false);return;}
-    const payload=JSON.stringify(Object.assign({chat_id:chatId,text},extra||{}));
+    const payload=JSON.stringify(bodyObject||{});
     const lib=url.protocol==='https:'?https:http;
     const request=lib.request(url,{method:'POST',timeout:10000,headers:{
       'Content-Type':'application/json','Content-Length':Buffer.byteLength(payload),
@@ -1182,6 +1182,77 @@ function telegramSendMessage(chatId,text,extra){
     request.on('error',()=>resolve(false));
     request.end(payload);
   });
+}
+function telegramSendMessage(chatId,text,extra){
+  return telegramApiCall('sendMessage',Object.assign({chat_id:chatId,text},extra||{}));
+}
+// ---------- رد بوت تيليجرام على أسئلة الناس ----------
+// إجابات ثابتة وآمنة بس: مفيش قراءة لبيانات عميل أو طلب، ومفيش أسعار
+// مخترعة، ومفيش وعد بشحن فوري/تلقائي أو مهام وإعلانات شغالة. البوت
+// بيوجّه العميل للتطبيق أو دعم واتساب، وإثبات الرقم زي ما هو بالظبط.
+const TELEGRAM_DOWNLOAD_URL='https://jo-data-server-production.up.railway.app/download/jo-data.apk';
+const TELEGRAM_SUPPORT_URL='https://wa.me/20'+FREE_WHATSAPP_SUPPORT_NUMBER.slice(1);
+const TELEGRAM_FAQ_TEXTS={
+  menu:'أهلًا بيك في JO Data 👑\nأنا أقدر أساعدك في إثبات رقمك والرد على أسئلتك.\nاختار من الأزرار اللي تحت، أو اكتب سؤالك على طول.',
+  download:'📲 تحميل وتحديث JO Data\nحمّل التطبيق من الرابط الرسمي ده:\n'+TELEGRAM_DOWNLOAD_URL+'\nلو التطبيق عندك أصلًا، نزّل النسخة الجديدة من نفس الرابط وثبّتها فوق القديمة، وبياناتك هتفضل زي ما هي.',
+  bundles:'📦 الباقات والأسعار\nعندنا باقات فودافون واتصالات وأورانج وWE.\nافتح التطبيق واختار شركتك، أو دوّر باسم الباقة، وهتلاقي السعر النهائي مكتوب بوضوح قبل ما تطلب. الأسعار بتتحدث في التطبيق، فاعتمد على السعر اللي شايفه هناك وقت الطلب.',
+  order:'🛒 طريقة الطلب والدفع\n1) افتح التطبيق واختار الباقة أو الخدمة.\n2) اكتب الرقم اللي هيتشحن صح واختار طريقة الدفع.\n3) حوّل المبلغ زي ما التطبيق موضّح، واحتفظ بكود تتبع الطلب.\nطلبك بيتراجع وبيتنفذ بعد تأكيد وصول التحويل. متبعتش الرقم السري لمحفظتك لأي حد أبدًا.',
+  verify:'✅ إثبات الرقم\nافتح التطبيق وروح قسم «اكسب» ودوس «أكّد رقمي من تيليجرام»، وبعدين شارك رقمك من الزر الرسمي هنا. لازم تيليجرام يكون على نفس رقم حسابك الأساسي.\nوممكن كمان تأكد من واتساب: التطبيق بيجهّزلك رسالة تبعتها من رقمك، وبتتأكد بعد مراجعتها. كل جهاز ليه رقم أساسي واحد عشان حسابك وكوينزك يبقوا في أمان.',
+  coins:'🪙 الكوينز والكسب\n20 كوينز = 1 جنيه، وتقدر تكسب لحد 100 كوينز في اليوم من كل الطرق مع بعض.\nالهدايا والإحالة موجودين في قسم «اكسب»، والمهام والإعلانات هتظهر هناك لما تتفتح. الاستبدال بيبدأ من 100 كوينز للكوينز اللي كسبتها، والكوينز اللي اشتريتها بتتصرف على الباقات جوه التطبيق. وتقدر تهدي باقة لحد بتحبه من كوينزك.',
+  services:'🧾 خدمات وفواتير\nمن قسم «خدمات» في التطبيق تقدر تطلب دفع غاز وكهرباء ومياه وخط أرضي ونت أرضي.\nاكتب بياناتك صح، والمبلغ النهائي هيتأكد معاك قبل التنفيذ، وأي رسوم خدمة هتبقى مكتوبة بوضوح في التطبيق.',
+  tracking:'🔎 تتبع الطلب\nحالة طلبك بتبان في التطبيق، واحتفظ دايمًا بكود تتبع الطلب.\nعشان خصوصيتك، البوت مش بيعرض بيانات أي طلب هنا. لو محتاج مساعدة، كلّم الدعم واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+' وابعت كود التتبع بس، من غير أي رقم سري.',
+  cancel:'🚫 عروض الإلغاء الرسمية\nلو عايز تلغي باقتك أو تشوف عرض من شركتك، استخدم الكود الرسمي لشركتك:\nفودافون: *2000#\nاتصالات: *566#\nأورانج: #0#\nWE: *999#\nالعرض حسب الشركة والخط ومش مضمون لكل الخطوط. ومتديش أي كود أو رقم سري لحد بيكلمك على إنه من الشركة.',
+  support:'💬 دعم JO Data\nكلّمنا واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+'\n'+TELEGRAM_SUPPORT_URL+'\nابعت سؤالك أو كود تتبع الطلب، ومتشاركش الرقم السري لمحفظتك مع أي حد.',
+  unknown:'معلش، مفهمتش سؤالك بالظبط 🙏\nاختار من الأزرار اللي تحت، أو اكتب سؤالك بكلمات بسيطة. ولو محتاج حد يساعدك، الدعم واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+'.',
+  nontext:'وصلتني رسالتك 👑\nأنا أقدر أرد على الأسئلة المكتوبة. اكتب سؤالك، أو اختار من الأزرار اللي تحت.',
+  busy:'رسايلك كتير ورا بعض 🙏 استنى دقيقة وجرّب تاني، أو كلّم الدعم واتساب على '+FREE_WHATSAPP_SUPPORT_NUMBER+'.'
+};
+function telegramFaqKeyboard(){
+  return {reply_markup:{inline_keyboard:[
+    [{text:'📲 تحميل / تحديث',callback_data:'faq:download'},{text:'📦 الباقات والأسعار',callback_data:'faq:bundles'}],
+    [{text:'🛒 الطلب والدفع',callback_data:'faq:order'},{text:'✅ إثبات الرقم',callback_data:'faq:verify'}],
+    [{text:'🪙 الكوينز والكسب',callback_data:'faq:coins'},{text:'🧾 خدمات وفواتير',callback_data:'faq:services'}],
+    [{text:'🔎 تتبع الطلب',callback_data:'faq:tracking'},{text:'🚫 عروض الإلغاء',callback_data:'faq:cancel'}],
+    [{text:'💬 الدعم واتساب',url:TELEGRAM_SUPPORT_URL},{text:'🏠 القائمة الرئيسية',callback_data:'faq:menu'}],
+  ]}};
+}
+function normalizeFaqText(value){
+  return String(value||'').slice(0,1000).toLowerCase()
+    .replace(/[٠-٩]/g,d=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[\u064B-\u065F\u0670\u0640]/g,'')
+    .replace(/[إأآ]/g,'ا').replace(/ة/g,'ه').replace(/ى/g,'ي')
+    .replace(/ؤ/g,'و').replace(/ئ/g,'ي')
+    .replace(/[^a-z0-9\u0600-\u06FF#* ]+/g,' ')
+    .replace(/\s+/g,' ').trim();
+}
+function telegramFaqTopic(rawText){
+  const t=' '+normalizeFaqText(rawText)+' ';
+  const has=(...words)=>words.some(w=>t.includes(w));
+  if(has('تتبع','طلبى فين','طلبي فين','حاله الطلب','حالة الطلب','الطلب وصل','وصل الطلب','tracking','order status','فين الطلب'))return 'tracking';
+  if(has('الغاء','إلغاء','كنسله','كنسلة','الغي','cancel','عرض الالغاء','عروض الالغاء'))return 'cancel';
+  if(has('اثبات','اثبت','ثبت رقمي','اوثق','إثبات','تاكيد الرقم','تأكيد الرقم','اكد رقمي','أكد رقمي','توثيق','verify','verification','شارك رقم'))return 'verify';
+  if(has('تحميل','تنزيل','داونلود','download','تحديث','احدث','حدث التطبيق','ابديت','update','رابط التطبيق','لينك التطبيق','انزل التطبيق','أنزل التطبيق'))return 'download';
+  if(has('خدمات','فواتير','فاتوره','فاتورة','غاز','كهربا','كهرباء','مياه','ميه','ارضي','خط ارضي','نت ارضي','landline','bill'))return 'services';
+  if(has('كوينز','coins','اكسب','مهام','اعلانات','إعلانات','استبدال','استبدل','اهداء','إهداء','هديه','هدية','احاله','إحالة','دعوه','دعوة','ريفيرال','referral','عجله','عجلة'))return 'coins';
+  if(has('دعم','مساعده','مساعدة','تواصل','واتساب','whatsapp','support','اكلمكم','كلمكم','رقمكم'))return 'support';
+  if(has('باقات','باقه','باقة','اسعار','أسعار','سعر','فودافون','vodafone','اتصالات','etisalat','اورانج','orange','bundle','bundles','price','prices')||/ وي | we /.test(t))return 'bundles';
+  if(has('طلب','اطلب','اشتري','شراء','ادفع','دفع','محفظه','محفظة','كاش','تحويل','order','payment','pay'))return 'order';
+  if(has('تيليجرام','تليجرام','telegram'))return 'verify';
+  if(has('سلام','اهلا','هاي','مساء الخير','صباح الخير','قايمه')||/(^| )(hi|hello|help|menu)( |$)/.test(t))return 'menu';
+  return 'unknown';
+}
+// حد إغراق لكل شات/مستخدم في الرد على الأسئلة بس (إثبات الرقم برّه الحد ده).
+const telegramFaqHits=new Map();
+function telegramFaqRateLimited(chatId,fromId){
+  const now=Date.now(),key=chatId+':'+fromId;
+  let hits=(telegramFaqHits.get(key)||[]).filter(t=>now-t<60*1000);
+  hits.push(now);
+  if(telegramFaqHits.size>5000){
+    for(const [k,v] of telegramFaqHits)if(!v.length||now-v[v.length-1]>=60*1000)telegramFaqHits.delete(k);
+  }
+  telegramFaqHits.set(key,hits);
+  if(hits.length<=15)return 0;
+  return hits.length===16?1:2; // 1 = رسالة تهدئة مرة واحدة، 2 = سكوت
 }
 function publicAccount(a){
   const today=resetDailyCounters(a);
@@ -2297,32 +2368,89 @@ const server=http.createServer(async(req,res)=>{
         crypto.timingSafeEqual(Buffer.from(secret),Buffer.from(TELEGRAM_WEBHOOK_SECRET));
       if(!secretOk)return send(req,res,401,{error:'unauthorized'});
       const update=await body(req);
+      const now=Date.now();
+      pruneTelegramVerifications(now);
+      const faqKeyboard=telegramFaqKeyboard();
+      // أزرار القائمة: callback_data من قائمة ثابتة بس، وأي قيمة غريبة
+      // أو مزورة ما تنفذش حاجة وترجع للقائمة من غير كشف أي بيانات.
+      const callback=isPlainObject(update.callback_query)?update.callback_query:null;
+      if(callback){
+        const cbId=typeof callback.id==='string'?callback.id:'';
+        const cbFrom=isPlainObject(callback.from)?callback.from:null;
+        const cbFromId=cbFrom&&Number.isSafeInteger(Number(cbFrom.id))?Number(cbFrom.id):0;
+        const cbMessage=isPlainObject(callback.message)?callback.message:null;
+        const cbChat=cbMessage&&isPlainObject(cbMessage.chat)?cbMessage.chat:null;
+        const cbChatId=cbChat&&Number.isSafeInteger(Number(cbChat.id))?Number(cbChat.id):0;
+        const cbChatType=cbChat&&typeof cbChat.type==='string'?cbChat.type:'';
+        const answerCallback=(text)=>cbId?telegramApiCall('answerCallbackQuery',
+          {callback_query_id:cbId,text:String(text||'').slice(0,200)}):Promise.resolve(false);
+        if(!cbId||!cbFromId||!cbChatId||cbFrom.is_bot===true)return send(req,res,200,{ok:true});
+        const cbLimited=telegramFaqRateLimited(cbChatId,cbFromId);
+        if(cbLimited){await answerCallback(TELEGRAM_FAQ_TEXTS.busy);return send(req,res,200,{ok:true});}
+        const cbMatch=typeof callback.data==='string'?
+          callback.data.match(/^faq:(menu|download|bundles|order|verify|coins|services|tracking|cancel|support)$/):null;
+        if(!cbMatch){
+          await answerCallback('اختار من القائمة 👑');
+          if(cbChatType==='private')
+            await telegramSendMessage(cbChatId,TELEGRAM_FAQ_TEXTS.unknown,faqKeyboard);
+          return send(req,res,200,{ok:true});
+        }
+        await answerCallback('');
+        await telegramSendMessage(cbChatId,TELEGRAM_FAQ_TEXTS[cbMatch[1]],faqKeyboard);
+        return send(req,res,200,{ok:true});
+      }
       const message=isPlainObject(update.message)?update.message:null;
-      const chatId=message&&isPlainObject(message.chat)&&Number.isSafeInteger(Number(message.chat.id))?Number(message.chat.id):0;
-      const fromId=message&&isPlainObject(message.from)&&Number.isSafeInteger(Number(message.from.id))?Number(message.from.id):0;
+      const chat=isPlainObject(message&&message.chat)?message.chat:null;
+      const chatId=chat&&Number.isSafeInteger(Number(chat.id))?Number(chat.id):0;
+      const chatType=chat&&typeof chat.type==='string'?chat.type:'';
+      const from=isPlainObject(message&&message.from)?message.from:null;
+      const fromId=from&&Number.isSafeInteger(Number(from.id))?Number(from.id):0;
       const reply=async(text,extra)=>{if(chatId)await telegramSendMessage(chatId,text,extra);};
       const shareKeyboard={reply_markup:{keyboard:[[{text:'📱 شارك رقم تليفونك',request_contact:true}]],
         resize_keyboard:true,one_time_keyboard:true}};
-      const removeKeyboard={reply_markup:{remove_keyboard:true}};
-      if(!message||!chatId||!fromId)return send(req,res,200,{ok:true});
-      const now=Date.now();
-      pruneTelegramVerifications(now);
+      if(!message||!chatId||!fromId||from.is_bot===true)return send(req,res,200,{ok:true});
       const text=typeof message.text==='string'?message.text.trim():'';
       const startMatch=text.match(/^\/start(?:@[A-Za-z0-9_]+)?\s+([A-Za-z0-9_-]{20,64})$/);
-      if(text.startsWith('/start')&&!startMatch){
-        await reply('أهلًا بيك في JO Data 👑 افتح التطبيق ودوس زر إثبات تيليجرام عشان نأكد رقمك تلقائيًا.',removeKeyboard);
+      const commandMatch=text.match(/^\/([a-z_]+)(?:@([A-Za-z0-9_]+))?(?:\s+[\s\S]*)?$/i);
+      const addressedToUs=!!(commandMatch&&commandMatch[2]&&
+        commandMatch[2].toLowerCase()===TELEGRAM_BOT_USERNAME.toLowerCase());
+      const addressedToOther=!!(commandMatch&&commandMatch[2]&&!addressedToUs);
+      // رد الأسئلة بحد إغراق لكل شات؛ إثبات الرقم نفسه برّه الحد ده.
+      const faqReply=async(topic)=>{
+        const limited=telegramFaqRateLimited(chatId,fromId);
+        if(limited===1)await reply(TELEGRAM_FAQ_TEXTS.busy,faqKeyboard);
+        else if(!limited)await reply(TELEGRAM_FAQ_TEXTS[topic]||TELEGRAM_FAQ_TEXTS.unknown,faqKeyboard);
+      };
+      if(chatType!=='private'){
+        // الجروبات: مفيش إثبات رقم ولا رد على كلام عام. بس أمر موجه
+        // للبوت باسمه يترد عليه بالقائمة/الموضوع، من غير أي بيانات.
+        if(startMatch||isPlainObject(message.contact)){
+          if(addressedToUs)await faqReply('verify');
+          return send(req,res,200,{ok:true});
+        }
+        if(!commandMatch||!addressedToUs)return send(req,res,200,{ok:true});
+        const groupCommand=commandMatch[1].toLowerCase();
+        await faqReply(groupCommand==='support'?'support':
+          groupCommand==='download'?'download':'menu');
+        return send(req,res,200,{ok:true});
+      }
+      if(addressedToOther)return send(req,res,200,{ok:true});
+      if(commandMatch&&!startMatch){
+        const command=commandMatch[1].toLowerCase();
+        await faqReply(command==='support'?'support':
+          command==='download'?'download':'menu');
         return send(req,res,200,{ok:true});
       }
       if(startMatch){
         const key=telegramTokenHash(startMatch[1]);
         const record=db.telegramVerifications[key];
         if(!isPlainObject(record)||Number(record.expiresAt)<=now||record.used===true){
-          await reply('رابط الإثبات انتهى أو اتستخدم قبل كده. ارجع للتطبيق ودوس زر إثبات تيليجرام تاني عشان يوصلك رابط جديد.',removeKeyboard);
+          await reply('رابط الإثبات انتهى أو اتستخدم قبل كده. ارجع للتطبيق ودوس زر إثبات تيليجرام تاني عشان يوصلك رابط جديد.',faqKeyboard);
           return send(req,res,200,{ok:true});
         }
         // أول مستخدم يفتح الرابط يتربط بيه؛ أي مستخدم تاني مرفوض.
         if(record.telegramUserId&&record.telegramUserId!==fromId){
-          await reply('رابط الإثبات ده مش ليك. افتح التطبيق من جهازك ودوس زر إثبات تيليجرام عشان يوصلك رابطك.',removeKeyboard);
+          await reply('رابط الإثبات ده مش ليك. افتح التطبيق من جهازك ودوس زر إثبات تيليجرام عشان يوصلك رابطك.',faqKeyboard);
           return send(req,res,200,{ok:true});
         }
         record.telegramUserId=fromId;record.telegramChatId=chatId;save();
@@ -2341,7 +2469,7 @@ const server=http.createServer(async(req,res)=>{
           isPlainObject(r)&&r.telegramUserId===fromId&&r.telegramChatId===chatId&&
           Number(r.expiresAt)>now&&r.used!==true);
         if(!entry){
-          await reply('رابط الإثبات انتهى أو اتستخدم قبل كده. ارجع للتطبيق ودوس زر إثبات تيليجرام تاني عشان يوصلك رابط جديد.',removeKeyboard);
+          await reply('رابط الإثبات انتهى أو اتستخدم قبل كده. ارجع للتطبيق ودوس زر إثبات تيليجرام تاني عشان يوصلك رابط جديد.',faqKeyboard);
           return send(req,res,200,{ok:true});
         }
         const [key,record]=entry;
@@ -2350,7 +2478,7 @@ const server=http.createServer(async(req,res)=>{
         delete db.telegramVerifications[key];
         if(!sharedPhone||sharedPhone!==record.phone){
           save();
-          await reply('الرقم اللي شاركته مش هو رقم حسابك الأساسي، فما اتأكدش حاجة. اتأكد إن تيليجرامك على نفس رقم حسابك، أو أكّد رقمك من واتساب في التطبيق.',removeKeyboard);
+          await reply('الرقم اللي شاركته مش هو رقم حسابك الأساسي، فما اتأكدش حاجة. اتأكد إن تيليجرامك على نفس رقم حسابك، أو أكّد رقمك من واتساب في التطبيق.',faqKeyboard);
           return send(req,res,200,{ok:true});
         }
         const phone=record.phone,deviceId=record.deviceId;
@@ -2360,34 +2488,35 @@ const server=http.createServer(async(req,res)=>{
         const primary=primaryAccountForDevice(deviceId);
         if((primary&&primary.phone!==phone)||(!boundAccount&&!pending)){
           save();
-          await reply('معرفناش نأكد رقمك من الرابط ده. ارجع للتطبيق وجرّب تاني، أو كلّمنا واتساب وهنساعدك.',removeKeyboard);
+          await reply('معرفناش نأكد رقمك من الرابط ده. ارجع للتطبيق وجرّب تاني، أو كلّمنا واتساب وهنساعدك.',faqKeyboard);
           return send(req,res,200,{ok:true});
         }
         if(pending){
           const done=finalizePendingRegistration(pending,'telegram_contact');
           if(done.error){
             save();
-            await reply('رقمك اتأكد، بس الحساب مربوط بجهاز تاني. كلّمنا واتساب وهنساعدك تربطه بجهازك.',removeKeyboard);
+            await reply('رقمك اتأكد، بس الحساب مربوط بجهاز تاني. كلّمنا واتساب وهنساعدك تربطه بجهازك.',faqKeyboard);
             return send(req,res,200,{ok:true});
           }
           save();
-          await reply('رقمك اتأكد ✓ ارجع لتطبيق JO Data وهتلاقي حسابك جاهز والدفع بالكوينز مفتوح.',removeKeyboard);
+          await reply('رقمك اتأكد ✓ ارجع لتطبيق JO Data وهتلاقي حسابك جاهز والدفع بالكوينز مفتوح. ولو عندك سؤال، اختار من الأزرار اللي تحت.',faqKeyboard);
           return send(req,res,200,{ok:true});
         }
         ensureAccountFields(boundAccount);
         if(duplicateDeviceInfo(boundAccount).duplicateNeedsOwnerDecision){
           save();
-          await reply('الحساب ده محتاج مراجعة صاحب المتجر الأول. كلّمنا واتساب وهنساعدك.',removeKeyboard);
+          await reply('الحساب ده محتاج مراجعة صاحب المتجر الأول. كلّمنا واتساب وهنساعدك.',faqKeyboard);
           return send(req,res,200,{ok:true});
         }
         boundAccount.phoneVerified=true;boundAccount.verifiedAt=new Date().toISOString();
         boundAccount.phoneVerifiedMethod='telegram_contact';
         deleteFreeVerificationsForPhone(phone);delete db.phoneOtps[phone];
         tryUnlockReferral(boundAccount);tryUnlockReferralsForOwner(boundAccount);save();
-        await reply('رقمك اتأكد ✓ ارجع لتطبيق JO Data وهتلاقي الدفع بالكوينز مفتوح لحسابك.',removeKeyboard);
+        await reply('رقمك اتأكد ✓ ارجع لتطبيق JO Data وهتلاقي الدفع بالكوينز مفتوح لحسابك. ولو عندك سؤال، اختار من الأزرار اللي تحت.',faqKeyboard);
         return send(req,res,200,{ok:true});
       }
-      await reply('أهلًا بيك في JO Data 👑 افتح التطبيق ودوس زر إثبات تيليجرام عشان نأكد رقمك تلقائيًا.',removeKeyboard);
+      // أسئلة نصية حرة، وغير النصي يترد عليه بأدب مع القائمة.
+      await faqReply(text?telegramFaqTopic(text):'nontext');
       return send(req,res,200,{ok:true});
     }
     // موافقة المالك على طلب الإثبات المجاني بعد ما يشوف الرسالة على واتساب

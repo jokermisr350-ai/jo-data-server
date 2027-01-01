@@ -655,10 +655,10 @@ function catalogPublishError(c){
       if(bun.id!==undefined){const idKey=String(bun.id);if(seenIds.has(idKey))return 'id باقة مكرر في '+k+': '+idKey;seenIds.add(idKey);}
       if(typeof bun.price!=='number'||!Number.isFinite(bun.price)||bun.price<=0||bun.price>100000)
         return 'سعر باقة «'+nameKey+'» في '+k+' لازم يكون رقمًا موجبًا';
-      // 20 كوينز = 1 جنيه: السعر لازم يكون من مضاعفات 5 قروش عشان الدفع
-      // بالكوينز يبقى عددًا صحيحًا (10.15 و10.20 يعدّوا، 10.12 و10.123 لا).
-      if(Math.abs(bun.price*20-Math.round(bun.price*20))>1e-9)
-        return 'سعر باقة «'+nameKey+'» في '+k+' لازم يكون من مضاعفات 5 قروش (20 كوينز = 1 جنيه)، زي 10.15 أو 10.20 — السعر الحالي '+bun.price+' مش مقبول';
+      // الأسعار دقيقة بالقرش (قرار محمد): السعر بقرشين عشريين كحد أقصى،
+      // والدفع بالكوينز (20 = 1 جنيه) يتقرب لأعلى لعدد كوينز صحيح.
+      if(Math.abs(bun.price*100-Math.round(bun.price*100))>1e-6)
+        return 'سعر باقة «'+nameKey+'» في '+k+' لازم يكون دقيقًا بالقرش (خانتين عشريتين كحد أقصى)، زي 52.56 — السعر الحالي '+bun.price+' مش مقبول';
       for(const field of ['validity','details','section','activationCode','activationSteps']){
         if(bun[field]!==undefined&&(typeof bun[field]!=='string'||bun[field].length>2000))
           return 'حقل '+field+' في باقة «'+nameKey+'» لازم يكون نصًا';

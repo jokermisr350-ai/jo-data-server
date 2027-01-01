@@ -963,13 +963,19 @@ function validateCatalog(text){
     if(!Array.isArray(car.bundles)||!car.bundles.length){
       errors.push('باقات '+(CARRIERS[k]||k)+' فاضية — غالبًا اللصق اتقطع.');counts[k]=0;return;}
     counts[k]=car.bundles.length;total+=car.bundles.length;
+    var seenNames={};
     car.bundles.forEach(function(b,i){
       if(!b||typeof b!=='object'){errors.push('باقة رقم '+(i+1)+' في '+(CARRIERS[k]||k)+' غير صالحة.');return;}
       if(!String(b.name||'').trim())errors.push('باقة من غير اسم في '+(CARRIERS[k]||k)+' (رقم '+(i+1)+').');
+      else if(seenNames[String(b.name).trim()])
+        errors.push('اسم باقة مكرر في '+(CARRIERS[k]||k)+': '+String(b.name).trim());
+      else seenNames[String(b.name).trim()]=true;
+      if(b.needsConfirmation!==undefined&&typeof b.needsConfirmation!=='boolean')
+        errors.push('needsConfirmation في باقة «'+String(b.name||i+1)+'» في '+(CARRIERS[k]||k)+' لازم يكون true/false.');
       var p=Number(b.price);
-      if(!isFinite(p)||p<=0)errors.push('سعر غير موجب لباقة «'+String(b.name||i+1)+'» في '+(CARRIERS[k]||k)+': '+String(b.price));
-      else if(Math.abs(p*20-Math.round(p*20))>1e-9)
-        errors.push('سعر باقة «'+String(b.name||i+1)+'» في '+(CARRIERS[k]||k)+' لازم يكون من مضاعفات 5 قروش (20 كوينز = 1 جنيه)، زي 10.15 أو 10.20 — السعر الحالي '+String(b.price)+' مش مقبول');
+      if(typeof b.price!=='number'||!isFinite(p)||p<=0||p>100000)errors.push('سعر غير صالح لباقة «'+String(b.name||i+1)+'» في '+(CARRIERS[k]||k)+': '+String(b.price));
+      else if(Math.abs(p*100-Math.round(p*100))>1e-6)
+        errors.push('سعر باقة «'+String(b.name||i+1)+'» في '+(CARRIERS[k]||k)+' لازم يكون دقيقًا بالقرش (خانتين عشريتين كحد أقصى)، زي 10.15 أو 10.20 — السعر الحالي '+String(b.price)+' مش مقبول');
       if(typeof b.activationCode==='string'&&b.activationCode.trim())
         errors.push('باقة «'+String(b.name||i+1)+'» فيها كود تفعيل: الأكواد في العروض والأكواد المجانية بس، مش في الباقات المدفوعة.');
     });
@@ -994,7 +1000,7 @@ function checkCatalog(showOk){
   var v=validateCatalog($('cat').value);
   var msg=$('catMsg');msg.replaceChildren();
   if(v.ok){
-    msg.appendChild(el('span',null,'✅ الفحص سليم: '+catalogSummary(v)+'، وكل الأسعار موجبة ومن مضاعفات 5 قروش.'));
+    msg.appendChild(el('span',null,'✅ الفحص سليم: '+catalogSummary(v)+'، وكل الأسعار موجبة ودقيقة بالقرش.'));
     if(showOk)toast('فحص الكتالوج سليم ✓ '+catalogSummary(v),'ok');
   }else{
     msg.appendChild(el('strong',null,'❌ ما تنشرش — فيه '+v.errors.length+' مشكلة:'));

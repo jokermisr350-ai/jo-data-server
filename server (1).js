@@ -119,8 +119,8 @@ const CATALOG_SEED_FILE=process.env.CATALOG_SEED_FILE||path.join(__dirname,'cata
 // آلية الإصدار الثابتة: مع كل نسخة جديدة استبدل jo-data.apk وحدّث الرقمين دول
 // في نفس الـCommit/الرفع؛ بعد نشر Railway تُعلن تلقائيًا من /api/app-version
 // برابط الدومين، وتعرضها لوحة المالك للقراءة فقط من غير حفظ يدوي.
-const HOSTED_APK_VERSION_CODE=59;
-const HOSTED_APK_VERSION_NAME='6.8';
+const HOSTED_APK_VERSION_CODE=60;
+const HOSTED_APK_VERSION_NAME='6.9';
 const HOSTED_APK_PATHS=[path.join(__dirname,'jo-data.apk'),path.join(__dirname,'public','jo-data.apk')];
 function hostedApkFile(){return HOSTED_APK_PATHS.find(f=>{try{return fs.statSync(f).isFile();}catch(e){return false;}})||'';}
 const CORS_ALLOWED_ORIGINS=String(process.env.CORS_ALLOWED_ORIGINS||'').split(',').map(s=>s.trim()).filter(Boolean);
@@ -1264,7 +1264,7 @@ function refreshPaidOrderFlag(acc){
   if(!acc)return;
   // طلب شحن كوينز لا يُحسب مدفوعًا إلا لو أكّده المالك وأُضيفت كوينزه فعلًا ولم يُلغَ بعدها.
   const has=db.orders.some(o=>o.phone===acc.phone&&o.payWith==='cash'&&Number(o.price)>0&&(o.status==='confirmed'||o.status==='done')&&
-    o.gift!==true&&(!normalizePhone(o.payerPhone)||normalizePhone(o.payerPhone)===normalizePhone(o.phone))&&
+    o.gift!==true&&o.type!=='utility'&&(!normalizePhone(o.payerPhone)||normalizePhone(o.payerPhone)===normalizePhone(o.phone))&&
     (o.type!=='coin-topup'||(o.coinTopupCredited===true&&o.coinTopupReversed!==true)));
   acc.referralPaidOrderConfirmed=has;
 }
@@ -2032,7 +2032,7 @@ const server=http.createServer(async(req,res)=>{
       if(order&&phone&&(normalizePhone(order.phone)===phone||(payerPhone&&payerPhone===phone)))
         return send(req,res,200,{ok:true,order:{id:order.id,status:order.status,phone:order.phone,
           carrier:order.carrier,carrierKey:order.carrierKey||'',bundle:order.bundle,price:order.price,
-          payWith:order.payWith,coinsHeld:(payerPhone&&payerPhone===phone)?(order.coinsHeld||0):0,createdAt:order.createdAt,updatedAt:order.updatedAt||order.createdAt}});
+          payWith:order.payWith,coinsHeld:(payerPhone&&payerPhone===phone)?(order.coinsHeld||0):0,type:order.type||'',service:order.service||'',serviceName:order.serviceName||'',company:order.company||'',kind:order.kind||'',kindName:order.kindName||'',subscriberId:order.subscriberId||'',createdAt:order.createdAt,updatedAt:order.updatedAt||order.createdAt}});
       const redemption=code?db.redemptions.find(r=>String(r.id).toUpperCase()===code.toUpperCase()):null;
       if(redemption&&phone&&normalizePhone(redemption.phone)===phone)
         return send(req,res,200,{ok:true,redemption:{id:redemption.id,status:redemption.status,phone:redemption.phone,
@@ -2316,6 +2316,73 @@ const server=http.createServer(async(req,res)=>{
     // المرسل اللي تتخصم منه الكوينز وترجع له كاملة مرة واحدة لو اترفضت.
     // أو شحن كوينز خاص من التطبيق: carrier:"coins" بالظبط وbundle:"شحن كوينز <pack>" ودفع كاش.
     // الباقة والشركة والسعر دائمًا من كتالوج/قواعد السيرفر، لا من العميل.
+
+    // طلبات الخدمات: شحن غاز/كهرباء/مياه وفاتورة خط أرضي لكل الشركات.
+    // طلب حقيقي يوصل للمالك بكود تتبع، والتنفيذ بعد تأكيد وصول التحويل
+    // ومراجعة المبلغ النهائي والرسوم مع العميل — لا وعد بشحن تلقائي.
+    // الأسعار: الشحن بمبلغ يختاره العميل (الرسوم حسب الشركة/الشريحة)،
+    // وباقات WE Ardy الرسمية 40/50/80 قبل ضريبة القيمة المضافة.
+    if(p==='/api/utility-orders'&&req.method==='POST'){
+      const b=await body(req);
+      const phone=normalizePhone(b.phone);
+      if(rateLimited(req,'utility-orders',600,60*60*1000)||rateLimitedKey('utility-orders-phone:'+phone+':'+clientIp(req),60,60*60*1000))
+        return send(req,res,429,{error:'too many requests'});
+      if(!phone)return send(req,res,400,{error:'invalid egyptian mobile number'});
+      const UTILITY={
+        gas:{name:'شحن الغاز',companies:['بتروتريد','تاون جاس','غاز مصر','ناتجاس','الشركة الحديثة للغاز الطبيعي (مودرن جاس)','طاقة غاز','الفيوم للغاز','ماي جاس','ريجاس (غاز الأقاليم)','النوبارية للغاز','ترانس جاس','سيتي جاس','شركة غاز أخرى']},
+        electricity:{name:'شحن الكهرباء',companies:['شمال القاهرة لتوزيع الكهرباء','جنوب القاهرة لتوزيع الكهرباء','الإسكندرية لتوزيع الكهرباء','القناة لتوزيع الكهرباء','شمال الدلتا لتوزيع الكهرباء','جنوب الدلتا لتوزيع الكهرباء','البحيرة لتوزيع الكهرباء','مصر الوسطى لتوزيع الكهرباء','مصر العليا لتوزيع الكهرباء','شركة كهرباء أخرى']},
+        water:{name:'شحن المياه',companies:['مياه الشرب بالقاهرة الكبرى','مياه الشرب والصرف الصحي بالجيزة','مياه الشرب بالإسكندرية','مياه الشرب والصرف الصحي بالغربية','مياه الشرب والصرف الصحي بالدقهلية','مياه الشرب والصرف الصحي بالشرقية','مياه الشرب والصرف الصحي بالقليوبية','مياه الشرب والصرف الصحي بالمنوفية','مياه الشرب والصرف الصحي بكفر الشيخ','مياه الشرب والصرف الصحي بالبحيرة','مياه الشرب والصرف الصحي بدمياط','مياه الشرب والصرف الصحي بمطروح','مياه الشرب والصرف الصحي بمحافظات القناة','مياه الشرب والصرف الصحي بشمال وجنوب سيناء','مياه الشرب والصرف الصحي بالبحر الأحمر','مياه الشرب والصرف الصحي بالفيوم','مياه الشرب والصرف الصحي ببني سويف','مياه الشرب والصرف الصحي بالمنيا','مياه الشرب والصرف الصحي بأسيوط والوادي الجديد','مياه الشرب والصرف الصحي بسوهاج','مياه الشرب والصرف الصحي بقنا','مياه الشرب والصرف الصحي بالأقصر','مياه الشرب والصرف الصحي بأسوان','شركة مياه أخرى']},
+        landline:{name:'فاتورة الخط الأرضي',companies:['WE — المصرية للاتصالات']},
+      };
+      const KINDS={recharge:'شحن كارت مسبق الدفع',bill:'سداد فاتورة',renewal:'تجديد باقة الخط الأرضي'};
+      const service=typeof b.service==='string'?b.service:'';
+      const svc=UTILITY[service];
+      if(!svc)return send(req,res,400,{error:'اختار الخدمة: غاز أو كهرباء أو مياه أو خط أرضي',code:'utility_service_required'});
+      const company=typeof b.company==='string'?b.company.trim():'';
+      if(!svc.companies.includes(company))
+        return send(req,res,400,{error:'اختار شركة الخدمة من القائمة',code:'utility_company_required'});
+      const kind=typeof b.kind==='string'?b.kind:'';
+      if(!KINDS[kind]||(service==='landline'&&kind==='recharge')||(service!=='landline'&&kind==='renewal'))
+        return send(req,res,400,{error:'اختار نوع الطلب الصح للخدمة دي',code:'utility_kind_invalid'});
+      const subscriberId=String(b.subscriberId||'').replace(/[٠-٩]/g,d=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[\s-]/g,'');
+      if(!/^\d{5,20}$/.test(subscriberId))
+        return send(req,res,400,{error:service==='landline'?'اكتب رقم الخط الأرضي بكود المحافظة أرقام بس':'اكتب رقم المشترك أو العداد أرقام بس زي ما هو مكتوب على الكارت أو الفاتورة',code:'utility_subscriber_invalid'});
+      const amount=b.amount;
+      if(typeof amount!=='number'||!Number.isFinite(amount)||amount<10||amount>10000||Math.round(amount*100)!==amount*100)
+        return send(req,res,400,{error:'اكتب مبلغ الشحن أو الفاتورة من 10 لحد 10000 جنيه',code:'utility_amount_invalid'});
+      const PAYMENT_METHODS=['vodafone_cash','etisalat_cash','orange_cash','we_pay','instapay','bank_wallet','any_other'];
+      const paymentMethod=typeof b.paymentMethod==='string'?b.paymentMethod:'';
+      if(!PAYMENT_METHODS.includes(paymentMethod))
+        return send(req,res,400,{error:'اختار وسيلة الدفع',code:'utility_payment_required'});
+      const idemKey=idempotencyKeyOf(req,b);
+      if(idemKey===null)return send(req,res,400,{error:'invalid idempotencyKey'});
+      const idemScope='utility-order:'+phone;
+      const fingerprint=service+':'+company+':'+kind+':'+subscriberId+':'+amount+':'+paymentMethod;
+      const previousIdem=idempotencyLookup(idemScope,idemKey);
+      if(idempotencyConflict(previousIdem,fingerprint))
+        return send(req,res,409,{error:'نفس مفتاح الطلب اتستخدم لطلب مختلف',code:'idempotency_conflict'});
+      if(previousIdem){
+        const previousOrder=db.orders.find(o=>o.id===previousIdem.refId);
+        if(previousOrder)return send(req,res,200,{order:publicOrder(previousOrder),duplicate:true});
+      }
+      const pendingForPhone=db.orders.filter(o=>o.phone===phone&&o.status==='pending').length;
+      if(pendingForPhone>=10)
+        return send(req,res,429,{error:'عندك طلبات معلقة كتير، استنى تأكيدها الأول',code:'too_many_pending_orders'});
+      const cleanText=(v,max)=>typeof v==='string'?v.trim().slice(0,max):'';
+      const account=findAccount(phone);
+      const o={id:newOrderId(),type:'utility',service,serviceName:svc.name,company,kind,kindName:KINDS[kind],subscriberId,
+        phone,carrier:'utility',carrierKey:service,carrierName:svc.name,
+        bundle:KINDS[kind]+' — '+svc.name+' ('+company+')',price:amount,payWith:'cash',coinsHeld:0,coinsHeldPurchased:0,coinsHeldEarned:0,
+        gift:false,giftName:'',giftMessage:'',referralCode:'',
+        customerName:cleanText(b.customerName,80),paymentMethod,note:cleanText(b.note,300),payerPhone:'',
+        registered:!!account,accountPhone:account?account.phone:'',
+        deviceId:validDeviceId(b.deviceId)||'',
+        status:'pending',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
+      db.orders.unshift(o);
+      idempotencyRecord(idemScope,idemKey,'order',o.id,phone,fingerprint);
+      save();
+      return send(req,res,201,{order:publicOrder(o)});
+    }
     if(p==='/api/orders'&&req.method==='POST'){
       const b=await body(req);
       const phone=normalizePhone(b.phone);

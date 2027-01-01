@@ -119,8 +119,8 @@ const CATALOG_SEED_FILE=process.env.CATALOG_SEED_FILE||path.join(__dirname,'cata
 // آلية الإصدار الثابتة: مع كل نسخة جديدة استبدل jo-data.apk وحدّث الرقمين دول
 // في نفس الـCommit/الرفع؛ بعد نشر Railway تُعلن تلقائيًا من /api/app-version
 // برابط الدومين، وتعرضها لوحة المالك للقراءة فقط من غير حفظ يدوي.
-const HOSTED_APK_VERSION_CODE=60;
-const HOSTED_APK_VERSION_NAME='6.9';
+const HOSTED_APK_VERSION_CODE=61;
+const HOSTED_APK_VERSION_NAME='7.0';
 const HOSTED_APK_PATHS=[path.join(__dirname,'jo-data.apk'),path.join(__dirname,'public','jo-data.apk')];
 function hostedApkFile(){return HOSTED_APK_PATHS.find(f=>{try{return fs.statSync(f).isFile();}catch(e){return false;}})||'';}
 const CORS_ALLOWED_ORIGINS=String(process.env.CORS_ALLOWED_ORIGINS||'').split(',').map(s=>s.trim()).filter(Boolean);
@@ -148,6 +148,16 @@ const DAILY_GIFT_STREAK_REWARDS=[1,1,2,2,3,4,5];
 const CARRIER_KEYS=['vodafone','etisalat','orange','we'];
 // شحن/شراء الكوينز من التطبيق: باقات ثابتة فقط، والسعر دائمًا من السيرفر (20 كوينز = 1 جنيه).
 const COIN_TOPUP_PACKS=[200,500,1000,2000,4000];
+// نظام الزيادة الموحدة (قرار محمد 2027-01-01): سعر البيع النهائي للعميل =
+// السعر الأساسي × 44/39 (زيادة 12.82%)، بحيث كارت 19.5 يطلع للعميل بـ22
+// مش 23، ونفس النسبة على الكل: الباقات وكروت الفكة وشحن الرصيد (أسعارها
+// النهائية في الكتالوج إصدار 12) وخدمات الغاز/الكهرباء/المياه/الخط الأرضي
+// (بتتحسب هنا على مبلغ الشحن/الفاتورة). شحن الكوينز واستبدالها يفضل
+// بقيمته الدقيقة 20 كوينز = جنيه، عشان الزيادة ما تتاخدش مرتين.
+const PRICE_MARKUP_NUM=44,PRICE_MARKUP_DEN=39;
+function sellingPrice(baseAmount){
+  return Math.round(Number(baseAmount)*PRICE_MARKUP_NUM/PRICE_MARKUP_DEN*100)/100;
+}
 const DANGEROUS_KEYS=new Set(['__proto__','constructor','prototype']);
 let db;
 let storageStatus='ok'; // ok | recovered-from-backup | quarantined-corrupt-fresh | save-error
@@ -311,14 +321,14 @@ function catalogPublishError(c){
   }
   for(const [f,v] of Object.entries(c))
     if(/discount/i.test(f)&&Number(v)!==0)
-      return f+' لازم يكون 0: الأسعار رسمية من غير خصم';
+      return f+' لازم يكون 0: سعر بيع واحد من غير خصم';
   const carrierKeys=Object.keys(c.carriers);
   if(carrierKeys.length!==CARRIER_KEYS.length||carrierKeys.some(k=>!CARRIER_KEYS.includes(k)))
     return 'الكتالوج لازم يحتوي الشركات الأربع فقط: '+CARRIER_KEYS.join(', ');
-  // الأسعار رسمية بصفر خصم دائمًا (قرار محمد): أي discountPercent غير صفر يُرفض،
+  // سعر بيع واحد بصفر خصم دائمًا (قرار محمد): أي discountPercent غير صفر يُرفض،
   // حتى لا يصل العميل سعر مخفض لا يغطيه هامش الموزع.
   if(c.discountPercent!==undefined&&c.discountPercent!==0)
-    return 'discountPercent لازم يكون 0: الأسعار رسمية من غير خصم';
+    return 'discountPercent لازم يكون 0: سعر بيع واحد من غير خصم';
   // إعدادات الكتالوج يقدر التطبيق يقرأها (رقم واتساب/تحويل/خصم/هدية ترحيبية):
   // لا لصق كتالوج من مصدر غلط يغيّر رقم الدعم/التحويل عن رقم محمد أو يعمل خصمًا.
   if(c.settings!==undefined){
@@ -326,7 +336,7 @@ function catalogPublishError(c){
     const st=c.settings;
     for(const f of ['discountPercent','bundleDiscountPercent']){
       if(st[f]!==undefined&&Number(st[f])!==0)
-        return 'settings.'+f+' لازم يكون 0: الأسعار رسمية من غير خصم';
+        return 'settings.'+f+' لازم يكون 0: سعر بيع واحد من غير خصم';
     }
     for(const f of ['whatsappNumber','walletNumber']){
       if(st[f]!==undefined&&String(st[f]).replace(/[\s\-()]/g,'').replace(/^\+20/,'0').replace(/^0020/,'0')!=='01122164070')
@@ -338,7 +348,7 @@ function catalogPublishError(c){
       return 'settings.appLink لازم يكون رابط https صحيحًا أو فاضيًا';
     for(const [f,v] of Object.entries(st)){
       if(/discount/i.test(f)&&Number(v)!==0)
-        return 'settings.'+f+' لازم يكون 0: الأسعار رسمية من غير خصم';
+        return 'settings.'+f+' لازم يكون 0: سعر بيع واحد من غير خصم';
       if(typeof v==='string'&&v.length>1000)return 'settings.'+f+' طويل جدًا';
       if(v&&typeof v==='object')return 'settings.'+f+' لازم يكون قيمة بسيطة';
     }
@@ -373,9 +383,9 @@ function catalogPublishError(c){
       // offers/freeCodes فقط. الكتالوج عام (/api/catalog) فأي كود هنا يتسرب للجميع.
       for(const [f,v] of Object.entries(bun)){
         if(/discount/i.test(f)&&Number(v)!==0)
-          return 'باقة «'+nameKey+'» فيها '+f+': الأسعار رسمية من غير خصم';
+          return 'باقة «'+nameKey+'» فيها '+f+': سعر بيع واحد من غير خصم';
         if(HIDDEN_PRICE_KEY.test(f))
-          return 'باقة «'+nameKey+'» فيها حقل سعر بديل '+f+': الأسعار رسمية بسعر واحد من غير خصم';
+          return 'باقة «'+nameKey+'» فيها حقل سعر بديل '+f+': سعر بيع واحد من غير خصم';
         if(BUNDLE_CODE_KEY.test(f)&&typeof v==='string'&&v.trim())
           return 'باقة «'+nameKey+'» فيها '+f+': الأكواد في العروض والأكواد المجانية بس، مش في الباقات المدفوعة';
       }
@@ -2320,8 +2330,9 @@ const server=http.createServer(async(req,res)=>{
     // طلبات الخدمات: شحن غاز/كهرباء/مياه وفاتورة خط أرضي لكل الشركات.
     // طلب حقيقي يوصل للمالك بكود تتبع، والتنفيذ بعد تأكيد وصول التحويل
     // ومراجعة المبلغ النهائي والرسوم مع العميل — لا وعد بشحن تلقائي.
-    // الأسعار: الشحن بمبلغ يختاره العميل (الرسوم حسب الشركة/الشريحة)،
-    // وباقات WE Ardy الرسمية 40/50/80 قبل ضريبة القيمة المضافة.
+    // العميل يكتب مبلغ الشحن/الفاتورة الأساسي (amount)، والسيرفر يحسب
+    // الإجمالي النهائي بنظام الزيادة الموحدة (sellingPrice) ويخزّن الأساسي
+    // والزيادة لوحدهم عشان المالك ينفّذ بالمبلغ الأساسي ويحصّل النهائي.
     if(p==='/api/utility-orders'&&req.method==='POST'){
       const b=await body(req);
       const phone=normalizePhone(b.phone);
@@ -2370,9 +2381,10 @@ const server=http.createServer(async(req,res)=>{
         return send(req,res,429,{error:'عندك طلبات معلقة كتير، استنى تأكيدها الأول',code:'too_many_pending_orders'});
       const cleanText=(v,max)=>typeof v==='string'?v.trim().slice(0,max):'';
       const account=findAccount(phone);
+      const totalPrice=sellingPrice(amount);
       const o={id:newOrderId(),type:'utility',service,serviceName:svc.name,company,kind,kindName:KINDS[kind],subscriberId,
         phone,carrier:'utility',carrierKey:service,carrierName:svc.name,
-        bundle:KINDS[kind]+' — '+svc.name+' ('+company+')',price:amount,payWith:'cash',coinsHeld:0,coinsHeldPurchased:0,coinsHeldEarned:0,
+        bundle:KINDS[kind]+' — '+svc.name+' ('+company+')',price:totalPrice,baseAmount:amount,markupAmount:Math.round((totalPrice-amount)*100)/100,payWith:'cash',coinsHeld:0,coinsHeldPurchased:0,coinsHeldEarned:0,
         gift:false,giftName:'',giftMessage:'',referralCode:'',
         customerName:cleanText(b.customerName,80),paymentMethod,note:cleanText(b.note,300),payerPhone:'',
         registered:!!account,accountPhone:account?account.phone:'',

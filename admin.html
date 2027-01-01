@@ -225,6 +225,7 @@ label{font-weight:700}
     <section id="tab-catalog" class="card hidden" aria-labelledby="catalogTitle">
       <h2 id="catalogTitle">نشر الكتالوج (باقات وعروض وأكواد)</h2>
       <div class="warn"><strong>تحذير:</strong> النشر بيبدّل الكتالوج عند كل العملاء فورًا. راجع الفحص قبل النشر، وما تنشرش لو ظهر أي خطأ.</div>
+      <p class="muted small">أسعار الكتالوج دي هي أسعار البيع النهائية للعميل بعد الزيادة الموحدة 12.82% (19.5 تبقى 22). ما تزودش الزيادة تاني فوقها؛ لو سعر أساسي اتغير من الشركة، اضربه في 44÷39 الأول وبعدين اكتب الناتج.</p>
       <p class="muted small" id="catalogMeta">لسه ما اتحمّلش الكتالوج الحالي.</p>
       <textarea id="cat" spellcheck="false" aria-label="JSON الكتالوج"></textarea>
       <div class="row" style="margin-top:10px">
@@ -417,7 +418,7 @@ function orderSummaryLines(o,verb){
   if(o.paymentMethod)lines.push('طريقة الدفع: '+o.paymentMethod);
   if(o.note)lines.push('ملاحظة العميل: '+o.note);
   if(o.gift)lines.push('دي هدية'+(o.giftName?' لـ'+o.giftName:'')+(o.payerPhone?' — من حساب '+o.payerPhone:'')+(o.giftMessage?' — رسالة الهدية: '+o.giftMessage:''));
-  if(o.type==='utility')lines.push('ده طلب خدمة: '+(o.serviceName||'')+' — '+(o.kindName||'')+' — الشركة: '+(o.company||'—')+' — رقم المشترك/العداد/الخط: '+(o.subscriberId||'—')+'. اتأكد من وصول التحويل وراجع المبلغ النهائي والرسوم مع العميل قبل التنفيذ، ومفيش شحن تلقائي.');
+  if(o.type==='utility')lines.push('ده طلب خدمة: '+(o.serviceName||'')+' — '+(o.kindName||'')+' — الشركة: '+(o.company||'—')+' — رقم المشترك/العداد/الخط: '+(o.subscriberId||'—')+'. مبلغ التنفيذ الأساسي: '+money(o.baseAmount!=null?o.baseAmount:o.price)+' — الإجمالي اللي العميل يدفعه: '+money(o.price)+(o.markupAmount!=null?' — الزيادة ليك: '+money(o.markupAmount):'')+'. نفّذ بالمبلغ الأساسي بعد تأكيد وصول الإجمالي، وراجع رسوم الشركة مع العميل قبل التنفيذ، ومفيش شحن تلقائي.');
   if(o.type==='coin-topup')lines.push('ده طلب شحن كوينز: التأكيد بيضيف '+(o.packCoins||0)+' كوينز لحساب العميل، وإلغاء المؤكد بيخصمها. ما تأكدش غير بعد وصول التحويل فعلًا.');
   if(o.payWith==='coins')lines.push('ملحوظة: إلغاء/رفض طلب الكوينز بيرجّع الكوينز المحجوزة للعميل مرة واحدة.');
   return lines;
@@ -455,7 +456,8 @@ function renderOrders(){
     field(g,'الشركة',o.type==='coin-topup'?'شحن كوينز':o.type==='utility'?(o.company||o.serviceName||'خدمة'):(CARRIERS[String(o.carrierKey||o.carrier||'').toLowerCase()]||o.carrierName||o.carrier));
     field(g,o.type==='utility'?'الخدمة':'الباقة',o.bundle);
     if(o.type==='utility'){field(g,'نوع الطلب',o.kindName);field(g,'رقم المشترك/العداد/الخط الأرضي',o.subscriberId,'code');field(g,'رقم موبايل العميل',o.phone);}
-    field(g,o.type==='utility'?'المبلغ المطلوب (النهائي والرسوم يتأكدوا قبل التنفيذ)':'السعر',money(o.price));
+    if(o.type==='utility'&&o.baseAmount!=null){field(g,'مبلغ التنفيذ الأساسي',money(o.baseAmount));field(g,'الزيادة ليك',money(o.markupAmount));field(g,'الإجمالي اللي العميل يدفعه',money(o.price));}
+    else field(g,o.type==='utility'?'المبلغ المطلوب (النهائي والرسوم يتأكدوا قبل التنفيذ)':'السعر النهائي',money(o.price));
     field(g,'نوع الدفع',o.payWith==='coins'?('كوينز ('+(o.coinsHeld||0)+' محجوزة'+(o.coinsRefunded?' — رجعت للعميل':'')+')'):'نقدي/تحويل');
     if(o.type==='coin-topup')field(g,'شحن كوينز',(o.packCoins||0)+' كوينز');
     if(o.customerName)field(g,'اسم العميل',o.customerName);
@@ -693,7 +695,7 @@ function validateCatalog(text){
   if(!carriers||typeof carriers!=='object'||Array.isArray(carriers))
     errors.push('ناقص قسم carriers — غالبًا اللصق اتقطع، انسخ الملف كله وحاول تاني.');
   if(obj&&obj.discountPercent!==undefined&&obj.discountPercent!==0)
-    errors.push('discountPercent لازم يكون 0: الأسعار رسمية من غير خصم.');
+    errors.push('discountPercent لازم يكون 0: سعر بيع واحد من غير خصم.');
   var counts={},total=0;
   ['vodafone','etisalat','orange','we'].forEach(function(k){
     var car=carriers&&carriers[k];

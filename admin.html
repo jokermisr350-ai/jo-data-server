@@ -274,7 +274,7 @@ label{font-weight:700}
     <section id="tab-catalog" class="card hidden" aria-labelledby="catalogTitle">
       <h2 id="catalogTitle">نشر الكتالوج (باقات وعروض وأكواد)</h2>
       <div class="warn"><strong>تحذير:</strong> النشر بيبدّل الكتالوج عند كل العملاء فورًا. راجع الفحص قبل النشر، وما تنشرش لو ظهر أي خطأ.</div>
-      <p class="muted small">أسعار الكتالوج دي هي السعر النهائي اللي العميل يدفعه: أسعار شاملة الضريبة المظبوطة وبعدها خصم JO Data الآمن المكتوب برقمه في كل كارت، وهو دايمًا أقل من عمولتك حوالي 0.6% من الإجمالي (لحد 0.5 جنيه للصغيرة أقل من 100، ولحد 0.75 للمتوسطة من 100 لأقل من 200، ولحد 1 للكبيرة 200 أو أكتر)، فمكسب كل طلب موجب. الخدمات عليها رسم خدمة معلن 0.5 جنيه والتنفيذ بالمبلغ الكامل. وكروت حكاية ميني وكروت فكة وأجدع شحنة (WE) سعرها في الكتالوج شامل أصلًا إضافة معلنة 2.5 جنيه فوق النهائي بعد الخصم. ما تزودش ضريبة أو زيادة تاني فوقها وما تخصمش الخصم مرتين؛ لو سعر الشركة اتغير، احسب ضريبته الصح الأول (شحن مسبق: الصافي ÷ 0.70، فاتورة: ×1.08×1.14، خط داتا اتصالات: الصافي ÷ 0.70، منزلي: ×1.14، فكة/شحن رصيد: بسعره الشامل) وقرّب لأقرب نص جنيه لفوق، وبعدين انقص الخصم الآمن (أقل من 0.6% من الإجمالي، مقرب لتحت لأقرب 5 قروش) واكتب الناتج.</p>
+      <p class="muted small">أسعار الكتالوج دي هي السعر النهائي اللي العميل يدفعه: أسعار شاملة الضريبة المظبوطة وبعدها خصم JO Data الآمن المكتوب برقمه في كل كارت، وهو دايمًا أقل من عمولتك حوالي 0.6% من الإجمالي (لحد 0.5 جنيه للصغيرة أقل من 100، ولحد 0.75 للمتوسطة من 100 لأقل من 200، ولحد 1 للكبيرة 200 أو أكتر)، فمكسب كل طلب موجب. الخدمات عليها رسم خدمة معلن 0.5 جنيه والتنفيذ بالمبلغ الكامل. وكروت حكاية ميني وكروت فكة وأجدع شحنة (WE) سعرها في الكتالوج شامل أصلًا إضافة 2.5 جنيه فوق النهائي بعد الخصم، والإضافة دي محسوبة جوه السعر النهائي بس ومش مكتوبة للعميل خالص (العميل يشوف السعر النهائي على طول). ما تزودش ضريبة أو زيادة تاني فوقها وما تخصمش الخصم مرتين؛ لو سعر الشركة اتغير، احسب ضريبته الصح الأول (شحن مسبق: الصافي ÷ 0.70، فاتورة: ×1.08×1.14، خط داتا اتصالات: الصافي ÷ 0.70، منزلي: ×1.14، فكة/شحن رصيد: بسعره الشامل) وقرّب لأقرب نص جنيه لفوق، وبعدين انقص الخصم الآمن (أقل من 0.6% من الإجمالي، مقرب لتحت لأقرب 5 قروش) واكتب الناتج.</p>
       <p class="muted small" id="catalogMeta">لسه ما اتحمّلش الكتالوج الحالي.</p>
       <textarea id="cat" spellcheck="false" aria-label="JSON الكتالوج"></textarea>
       <div class="row" style="margin-top:10px">
@@ -550,6 +550,16 @@ function phoneWithName(phone,name){
   return wrap;
 }
 function nameOrMissing(name){return name||'لسه ما سجلش اسمه';}
+/* الاسم غير الموثق (تسجيل منتظر / إثبات واتساب / طلب ضيف من غير حساب مسجل)
+   ما يتسمّاش «اسم صاحب الرقم»: هو مجرد اسم مكتوب منتظر إثبات. اسم الحساب
+   المسجل وحده هو اللي ياخد عنوان صاحب الرقم، والحماية زي ما هي. */
+var UNVERIFIED_NAME_LABEL='الاسم المكتوب (منتظر إثبات)';
+function hasRegisteredAccount(phone){
+  var p=normalizePhone(phone||'');
+  for(var i=0;i<state.accounts.length;i++)if(normalizePhone(state.accounts[i].phone||'')===p)return true;
+  return false;
+}
+function orderNameLabel(o){return hasRegisteredAccount(o.phone)?'اسم صاحب الرقم':UNVERIFIED_NAME_LABEL;}
 function actionBtn(label,cls,fn){
   var b=el('button',cls,label);b.type='button';
   b.addEventListener('click',function(){fn();});return b;
@@ -668,7 +678,7 @@ function resendOwnerTelegramAlert(o){
 /* ===== الطلبات ===== */
 function orderSummaryLines(o,verb,next){
   var lines=['الإجراء: '+verb,
-    'اسم صاحب الرقم: '+nameOrMissing(o.accountName||accountNameFor(o.phone)),
+    orderNameLabel(o)+': '+nameOrMissing(o.accountName||accountNameFor(o.phone)),
     'رقم اللي هيتشحن: '+(o.phone||'—'),
     'الباقة: '+(o.bundle||'—')+' ('+(CARRIERS[String(o.carrierKey||o.carrier||'').toLowerCase()]||o.carrierName||o.carrier||'—')+')',
     'المبلغ: '+money(o.price),
@@ -720,7 +730,7 @@ function renderOrders(){
     else field(g,o.type==='utility'?'المبلغ المطلوب (النهائي والرسوم يتأكدوا قبل التنفيذ)':'السعر النهائي',money(o.price));
     field(g,'نوع الدفع',o.payWith==='coins'?('كوينز ('+(o.coinsHeld||0)+' محجوزة'+(o.coinsRefunded?' — رجعت للعميل':'')+')'):'نقدي/تحويل');
     if(o.type==='coin-topup')field(g,'شحن كوينز',(o.packCoins||0)+' كوينز');
-    field(g,'اسم صاحب الرقم',nameOrMissing(o.accountName||accountNameFor(o.phone)));
+    field(g,orderNameLabel(o),nameOrMissing(o.accountName||accountNameFor(o.phone)));
     field(g,'رقم صاحب الحساب',o.phone);
     if(o.customerName&&o.customerName!==(o.accountName||accountNameFor(o.phone)))field(g,'اسم العميل في الطلب',o.customerName);
     if(o.paymentMethod)field(g,'طريقة الدفع',o.paymentMethod);
@@ -815,7 +825,7 @@ function renderReds(){
 function approveFreeVerification(a){
   if(!a||!a.freeVerification)return;
   return confirmAction('موافقة إثبات واتساب المجاني',
-    ['اسم صاحب الرقم: '+nameOrMissing(a.name),'رقم الحساب: '+a.phone,'كود الطلب: '+a.freeVerification.code,
+    [UNVERIFIED_NAME_LABEL+': '+nameOrMissing(a.name),'رقم الحساب: '+a.phone,'كود الطلب: '+a.freeVerification.code,
      'وافق بس لو رسالة واتساب الأعمال جت من نفس الرقم ده والكود فيها مطابق.'],
     'أيوه، الرسالة من نفس الرقم والكود مطابق',false).then(function(yes){
     if(!yes)return;
@@ -832,7 +842,7 @@ function approveFreeVerification(a){
 function rejectFreeVerification(a){
   if(!a||!a.freeVerification)return;
   return confirmAction('رفض طلب إثبات واتساب',
-    ['اسم صاحب الرقم: '+nameOrMissing(a.name),'رقم الحساب: '+a.phone,'كود الطلب: '+a.freeVerification.code,'العميل يقدر يطلب كود جديد من التطبيق.'],
+    [UNVERIFIED_NAME_LABEL+': '+nameOrMissing(a.name),'رقم الحساب: '+a.phone,'كود الطلب: '+a.freeVerification.code,'العميل يقدر يطلب كود جديد من التطبيق.'],
     'أيوه، ارفض الطلب',true).then(function(yes){
     if(!yes)return;
     return runAction(function(){
@@ -858,7 +868,7 @@ function renderFreeVerifications(){
     head.appendChild(el('span','status pending',a.pendingRegistration?(a.existingBoundToOtherDevice?'حساب موجود مربوط بجهاز تاني — بعد مطابقة الإثبات فك ربط الجهاز القديم الأول ⏳':a.existingAccount?'حساب موجود — هيتربط بجهازه بعد الإثبات ⏳':'تسجيل جديد — هيتنشئ ويتربط بعد الإثبات ⏳'):'مستني مطابقة واتساب ⏳'));
     card.appendChild(head);
     var g=el('div','grid');
-    field(g,'اسم صاحب الرقم',nameOrMissing(a.name));
+    field(g,UNVERIFIED_NAME_LABEL,nameOrMissing(a.name));
     field(g,'رقم صاحب الحساب',a.phone);
     field(g,'كود الإثبات',a.freeVerification.code);
     field(g,'رقم المرسل المطلوب',a.phone);
@@ -945,7 +955,7 @@ function renderAccounts(){
     if(a.duplicateDevice)head.appendChild(el('span','status pending',a.isDevicePrimary?'الرقم الأساسي للجهاز 👑':'حساب مكرر من نفس الجهاز — محتاج قرارك ⚠️'));
     card.appendChild(head);
     var g=el('div','grid');
-    field(g,'اسم صاحب الرقم',nameOrMissing(a.name));
+    field(g,a.phoneVerified?'اسم صاحب الرقم':UNVERIFIED_NAME_LABEL,nameOrMissing(a.name));
     field(g,'رقم صاحب الحساب',a.phone);
     field(g,'الكوينز المتاحة',a.coins||0);
     if(a.earnedCoins!=null||a.purchasedCoins!=null)field(g,'مكتسبة / مشتراة',(a.earnedCoins||0)+' / '+(a.purchasedCoins||0));
@@ -994,7 +1004,7 @@ function renderAccounts(){
       head.appendChild(el('span','status pending','تسجيل منتظر إثبات الرقم ⏳'));
       card.appendChild(head);
       var g=el('div','grid');
-      field(g,'اسم صاحب الرقم',nameOrMissing(a.name));
+      field(g,UNVERIFIED_NAME_LABEL,nameOrMissing(a.name));
       field(g,'رقم صاحب الحساب',a.phone);
       field(g,'حالة التسجيل',a.existingBoundToOtherDevice?'حساب موجود مربوط بجهاز تاني — بعد مطابقة الإثبات فك ربط الجهاز القديم الأول ⏳':a.existingAccount?'حساب موجود — هيتربط بجهازه بعد الإثبات ⏳':'تسجيل جديد — هيتنشئ ويتربط بعد الإثبات ⏳');
       if(a.freeVerification)field(g,'كود إثبات واتساب',a.freeVerification.code);

@@ -564,6 +564,23 @@ function strangePhoneInCatalog(value,depth){
   if(isPlainObject(value))return Object.values(value).some(v=>strangePhoneInCatalog(v,(depth||0)+1));
   return false;
 }
+// ذكر إضافة/زيادة الـ2.5 جنيه ممنوع في أي نص كتالوج ظاهر للعميل (قرار محمد
+// 2027-01-02: السعر النهائي بس، من غير ذكر الإضافة). نشر كتالوج قديم من
+// اللوحة أو استعادته لا يرجّع الذكر للكتالوج العام والبوت. أسماء المنتجات
+// الرسمية اللي فيها كلمة «إضافة» لوحدها (زي «إضافة Primo») مسموحة.
+function feeMentionInCatalog(value,depth){
+  if((depth||0)>12)return false;
+  if(typeof value==='string'){
+    const cleaned=value
+      .replace(/[٠-٩]/g,d=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+      .replace(/[۰-۹]/g,d=>String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+      .replace(/٫/g,'.');
+    return /(?:إضافة|اضافة|زيادة)\s*2\.5|عليها\s+(?:إضافة|اضافة)|(?:إضافة|اضافة)\s+معلنة/.test(cleaned);
+  }
+  if(Array.isArray(value))return value.some(v=>feeMentionInCatalog(v,(depth||0)+1));
+  if(isPlainObject(value))return Object.values(value).some(v=>feeMentionInCatalog(v,(depth||0)+1));
+  return false;
+}
 const HIDDEN_PRICE_KEY=/(sale|offer|final|special|discounted|new|old|after|before)[a-z]*price|price[a-z]*(sale|offer|final|special|discount|after|before)/i;
 const BUNDLE_CODE_KEY=/^(code|ussd|dial.*|activation(?!steps$).*)$/i;
 // فحص كامل قبل نشر كتالوج من اللوحة: يرفض الشبه فارغ والأسعار غير الرقمية والحقول الناقصة.
@@ -573,6 +590,8 @@ function catalogPublishError(c){
   if(hasDangerousKey(c))return 'الكتالوج فيه مفاتيح غير مسموحة';
   if(strangePhoneInCatalog(c))
     return 'الكتالوج فيه رقم موبايل غير رقم دعم وتحويل JO Data الرسمي 01122164070';
+  if(feeMentionInCatalog(c))
+    return 'الكتالوج فيه ذكر إضافة/زيادة 2.5 جنيه: العميل يشوف السعر النهائي بس من غير ذكر الإضافة';
   // قوائم سماح صارمة: أي حقل غريب بأي اسم بديل (final_price/promoCode/coupon...)
   // يُرفض، فلا سعر مخفي ولا كود مخفي يتسرب في الكتالوج العام بأي صياغة.
   const TOP_KEYS=['announcement','discountPercent','note','updatedAt','version','carriers','settings'];

@@ -51,6 +51,8 @@ nav.tabs button[aria-selected="true"]{background:linear-gradient(135deg,var(--go
 .item{background:var(--card2);border:1px solid var(--line);border-radius:14px;padding:14px;margin:10px 0}
 .item .head{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}
 .phone{direction:ltr;unicode-bidi:embed;font-weight:900;font-size:18px;color:#fff}
+.owner-name{font-weight:900;font-size:18px;color:var(--gold2)}
+.phone-line{display:inline-flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;min-width:0}
 .code{direction:ltr;unicode-bidi:embed;font-family:ui-monospace,Consolas,monospace;color:var(--gold2);font-weight:700}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:6px 16px;margin:8px 0}
 .grid .k{color:var(--muted);font-size:13px}
@@ -533,6 +535,21 @@ function field(grid,k,v,cls){
   var val=el('div','v'+(cls?' '+cls:''),v==null||v===''?'—':v);d.appendChild(val);grid.appendChild(d);
 }
 function statusPill(st){return el('span','status '+(st||''),STATUS[st]||st||'—');}
+/* اسم صاحب الرقم الحقيقي المسجل جنب كل رقم في اللوحة، بنفس الديزاين الملكي */
+function accountNameFor(phone){
+  var p=normalizePhone(phone||'');
+  var all=state.accounts; /* اسم التسجيل المنتظر غير المُثبت ما يحلّش محل اسم صاحب الرقم */
+  for(var i=0;i<all.length;i++)if(normalizePhone(all[i].phone||'')===p&&all[i].name)return all[i].name;
+  return '';
+}
+function phoneWithName(phone,name){
+  var wrap=el('span','phone-line');
+  var shown=name||accountNameFor(phone);
+  if(shown)wrap.appendChild(el('span','owner-name',shown));
+  wrap.appendChild(el('span','phone',phone||'—'));
+  return wrap;
+}
+function nameOrMissing(name){return name||'لسه ما سجلش اسمه';}
 function actionBtn(label,cls,fn){
   var b=el('button',cls,label);b.type='button';
   b.addEventListener('click',function(){fn();});return b;
@@ -544,7 +561,7 @@ function matchesSearch(q,item){
     .replace(/[۰-۹]/g,function(d){return String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d));});
   var qPhone=normalizePhone(q);if(qPhone)q=qPhone;
   var carrierKey=String(item.carrier||item.carrierId||item.carrierKey||'').toLowerCase();
-  return [item.phone,item.id,item.name,item.customerName,item.giftName,item.payerPhone,item.bundle,item.company,item.subscriberId,item.serviceName,item.carrierName,item.paymentMethod,
+  return [item.phone,item.id,item.name,item.accountName,item.payerName,accountNameFor(item.phone),item.customerName,item.giftName,item.payerPhone,item.bundle,item.company,item.subscriberId,item.serviceName,item.carrierName,item.paymentMethod,
     item.refCode,item.referralCode,carrierKey,CARRIERS[carrierKey]
   ].some(function(v){return String(v||'').toLowerCase().indexOf(q)>=0;});
 }
@@ -651,6 +668,7 @@ function resendOwnerTelegramAlert(o){
 /* ===== الطلبات ===== */
 function orderSummaryLines(o,verb,next){
   var lines=['الإجراء: '+verb,
+    'اسم صاحب الرقم: '+nameOrMissing(o.accountName||accountNameFor(o.phone)),
     'رقم اللي هيتشحن: '+(o.phone||'—'),
     'الباقة: '+(o.bundle||'—')+' ('+(CARRIERS[String(o.carrierKey||o.carrier||'').toLowerCase()]||o.carrierName||o.carrier||'—')+')',
     'المبلغ: '+money(o.price),
@@ -691,7 +709,7 @@ function renderOrders(){
   list.forEach(function(o){
     var card=el('article','item');
     var head=el('div','head');
-    var left=el('span');left.appendChild(el('span','phone',o.phone||'—'));
+    var left=el('span');left.appendChild(phoneWithName(o.phone,o.accountName));
     left.appendChild(document.createTextNode('  '));left.appendChild(el('span','code',o.id||''));
     head.appendChild(left);head.appendChild(statusPill(o.status));card.appendChild(head);
     var g=el('div','grid');
@@ -702,11 +720,13 @@ function renderOrders(){
     else field(g,o.type==='utility'?'المبلغ المطلوب (النهائي والرسوم يتأكدوا قبل التنفيذ)':'السعر النهائي',money(o.price));
     field(g,'نوع الدفع',o.payWith==='coins'?('كوينز ('+(o.coinsHeld||0)+' محجوزة'+(o.coinsRefunded?' — رجعت للعميل':'')+')'):'نقدي/تحويل');
     if(o.type==='coin-topup')field(g,'شحن كوينز',(o.packCoins||0)+' كوينز');
-    if(o.customerName)field(g,'اسم العميل',o.customerName);
+    field(g,'اسم صاحب الرقم',nameOrMissing(o.accountName||accountNameFor(o.phone)));
+    field(g,'رقم صاحب الحساب',o.phone);
+    if(o.customerName&&o.customerName!==(o.accountName||accountNameFor(o.phone)))field(g,'اسم العميل في الطلب',o.customerName);
     if(o.paymentMethod)field(g,'طريقة الدفع',o.paymentMethod);
     if(o.note)field(g,'ملاحظة العميل',o.note);
-    if(o.gift)field(g,'هدية','لـ'+(o.giftName||'—')+(o.payerPhone?' — من حساب '+o.payerPhone:'')+(o.giftMessage?' — '+o.giftMessage:''));
-    if(o.payerPhone&&o.payerPhone!==o.phone)field(g,'حساب الدافع',o.payerPhone);
+    if(o.gift)field(g,'هدية','لـ'+(o.giftName||'—')+(o.payerPhone?' — من حساب '+(o.payerName?o.payerName+' ':'')+o.payerPhone:'')+(o.giftMessage?' — '+o.giftMessage:''));
+    if(o.payerPhone&&o.payerPhone!==o.phone)field(g,'حساب الدافع',(o.payerName?o.payerName+' — ':'')+o.payerPhone);
     if(o.autoApprovedAt)field(g,'الموافقة','تلقائية ✅ '+(o.autoApprovalReason==='coins_held'?'بعد حجز الكوينز':'بعد تأكيد دفع رسمي')+' — '+fmtTime(o.autoApprovedAt));
     if(o.paymentConfirmedAt)field(g,'تأكيد الدفع','رسمي ✅ '+(o.paymentProvider||'')+' — '+fmtTime(o.paymentConfirmedAt));
     if(o.payWith==='cash')field(g,'تنبيه تيليجرام المالك',o.ownerTelegramAlertSent?'اتبعت ✅':'لسه ما اتبعتش ⏳');
@@ -733,7 +753,7 @@ function renderOrders(){
 
 /* ===== الاستبدالات ===== */
 function redSummaryLines(r,verb){
-  return ['الإجراء: '+verb,'رقم العميل: '+(r.phone||'—'),
+  return ['الإجراء: '+verb,'اسم صاحب الرقم: '+nameOrMissing(r.accountName||accountNameFor(r.phone)),'رقم العميل: '+(r.phone||'—'),
     'شركة الشحن: '+(CARRIERS[String(r.carrier||r.carrierId||'').toLowerCase()]||r.carrier||r.carrierId||'مش مسجلة (طلب قديم)'),
     'الكوينز: '+(r.coins||0)+' كوينز','المبلغ: '+money(r.egp),
     'الكود: '+(r.id||'—'),'الحالة الحالية: '+(STATUS[r.status]||r.status||'—')];
@@ -764,10 +784,12 @@ function renderReds(){
   list.forEach(function(r){
     var card=el('article','item');
     var head=el('div','head');
-    var left=el('span');left.appendChild(el('span','phone',r.phone||'—'));
+    var left=el('span');left.appendChild(phoneWithName(r.phone,r.accountName));
     left.appendChild(document.createTextNode('  '));left.appendChild(el('span','code',r.id||''));
     head.appendChild(left);head.appendChild(statusPill(r.status));card.appendChild(head);
     var g=el('div','grid');
+    field(g,'اسم صاحب الرقم',nameOrMissing(r.accountName||accountNameFor(r.phone)));
+    field(g,'رقم صاحب الحساب',r.phone);
     field(g,'شركة الشحن',CARRIERS[String(r.carrier||r.carrierId||'').toLowerCase()]||r.carrier||r.carrierId||'مش مسجلة (طلب قديم)');
     field(g,'الكوينز',(r.coins||0)+' كوينز');
     field(g,'المبلغ',money(r.egp));
@@ -793,7 +815,7 @@ function renderReds(){
 function approveFreeVerification(a){
   if(!a||!a.freeVerification)return;
   return confirmAction('موافقة إثبات واتساب المجاني',
-    ['رقم الحساب: '+a.phone,'كود الطلب: '+a.freeVerification.code,
+    ['اسم صاحب الرقم: '+nameOrMissing(a.name),'رقم الحساب: '+a.phone,'كود الطلب: '+a.freeVerification.code,
      'وافق بس لو رسالة واتساب الأعمال جت من نفس الرقم ده والكود فيها مطابق.'],
     'أيوه، الرسالة من نفس الرقم والكود مطابق',false).then(function(yes){
     if(!yes)return;
@@ -810,7 +832,7 @@ function approveFreeVerification(a){
 function rejectFreeVerification(a){
   if(!a||!a.freeVerification)return;
   return confirmAction('رفض طلب إثبات واتساب',
-    ['رقم الحساب: '+a.phone,'كود الطلب: '+a.freeVerification.code,'العميل يقدر يطلب كود جديد من التطبيق.'],
+    ['اسم صاحب الرقم: '+nameOrMissing(a.name),'رقم الحساب: '+a.phone,'كود الطلب: '+a.freeVerification.code,'العميل يقدر يطلب كود جديد من التطبيق.'],
     'أيوه، ارفض الطلب',true).then(function(yes){
     if(!yes)return;
     return runAction(function(){
@@ -830,13 +852,14 @@ function renderFreeVerifications(){
   list.forEach(function(a){
     var card=el('article','item');
     var head=el('div','head');
-    var left=el('span');left.appendChild(el('span','phone',a.phone||'—'));
-    if(a.name)left.appendChild(document.createTextNode(' — '+a.name));
+    var left=el('span');left.appendChild(phoneWithName(a.phone,a.name));
     head.appendChild(left);
     if(a.duplicateNeedsOwnerDecision)head.appendChild(el('span','status pending','حساب مكرر من نفس الجهاز — محتاج قرارك ⚠️'));
     head.appendChild(el('span','status pending',a.pendingRegistration?(a.existingBoundToOtherDevice?'حساب موجود مربوط بجهاز تاني — بعد مطابقة الإثبات فك ربط الجهاز القديم الأول ⏳':a.existingAccount?'حساب موجود — هيتربط بجهازه بعد الإثبات ⏳':'تسجيل جديد — هيتنشئ ويتربط بعد الإثبات ⏳'):'مستني مطابقة واتساب ⏳'));
     card.appendChild(head);
     var g=el('div','grid');
+    field(g,'اسم صاحب الرقم',nameOrMissing(a.name));
+    field(g,'رقم صاحب الحساب',a.phone);
     field(g,'كود الإثبات',a.freeVerification.code);
     field(g,'رقم المرسل المطلوب',a.phone);
     field(g,'وقت الطلب',fmtTime(a.freeVerification.createdAt));
@@ -901,30 +924,47 @@ function renderAccounts(){
     return pass&&matchesSearch(q,a);
   });
   list.sort(function(x,y){return String(y.createdAt||'').localeCompare(String(x.createdAt||''));});
+  /* التسجيلات المنتظرة إثبات الرقم أرقام بردو: تظهر باسم صاحبها وبياناتها،
+     من غير تكرار رقم ليه حساب مسجل أصلًا في القائمة اللي فوق. */
+  var accountPhones={};
+  state.accounts.forEach(function(a){accountPhones[normalizePhone(a.phone||'')]=true;});
+  var pendingList=(f==='verified'?[]:state.pendingRegistrations.filter(function(a){
+    return !accountPhones[normalizePhone(a.phone||'')]&&matchesSearch(q,a);
+  }));
+  pendingList.sort(function(x,y){return String(y.createdAt||'').localeCompare(String(x.createdAt||''));});
   var box=$('accountsList');box.replaceChildren();
   if(list.length>300){box.appendChild(el('div','empty','بيعرض أحدث 300 حساب مطابق من '+list.length+' — استخدم البحث/الفلتر للباقي.'));list=list.slice(0,300);}
-  if(!list.length){box.appendChild(el('div','empty','لا توجد حسابات مطابقة للفلتر ده.'));return;}
+  if(!list.length&&!pendingList.length){box.appendChild(el('div','empty','لا توجد حسابات مطابقة للفلتر ده.'));return;}
   list.forEach(function(a){
     var card=el('article','item');
     var head=el('div','head');
-    var left=el('span');left.appendChild(el('span','phone',a.phone||'—'));
-    if(a.name)left.appendChild(document.createTextNode(' — '+a.name));
+    var left=el('span');left.appendChild(phoneWithName(a.phone,a.name));
     head.appendChild(left);
     head.appendChild(el('span','status '+(a.phoneVerified?'done':'pending'),
       a.phoneVerified?'الرقم مثبت ✅':'منتظر إثبات الرقم ⏳'));
     if(a.duplicateDevice)head.appendChild(el('span','status pending',a.isDevicePrimary?'الرقم الأساسي للجهاز 👑':'حساب مكرر من نفس الجهاز — محتاج قرارك ⚠️'));
     card.appendChild(head);
     var g=el('div','grid');
+    field(g,'اسم صاحب الرقم',nameOrMissing(a.name));
+    field(g,'رقم صاحب الحساب',a.phone);
     field(g,'الكوينز المتاحة',a.coins||0);
     if(a.earnedCoins!=null||a.purchasedCoins!=null)field(g,'مكتسبة / مشتراة',(a.earnedCoins||0)+' / '+(a.purchasedCoins||0));
     field(g,'كوينز معلقة',a.pendingCoins||0);
     field(g,'نشاط مؤكد',a.confirmedActivity||0);
-    field(g,'إحالات',a.referrals||0);
+    field(g,'إحالات مكتملة',a.referrals||0);
+    if(a.invitedCount!=null)field(g,'مدعوين / إحالات معلقة',(a.invitedCount||0)+' / '+(a.pendingReferralCount||0));
+    if(a.referralEarnedCoins)field(g,'كوينز إحالة مفتوحة',a.referralEarnedCoins);
+    if(a.dailyEarned)field(g,'كسب النهاردة',a.dailyEarned+' كوينز');
+    if(a.coinDebt)field(g,'دين كوينز',a.coinDebt);
+    field(g,'هدية الترحيب',a.welcomeGiftClaimed?'خدها ✅':'لسه ما خدهاش ⏳');
     if(a.refCode)field(g,'كود الإحالة',a.refCode,'code');
     field(g,'تاريخ التسجيل',fmtTime(a.createdAt));
-    if(a.duplicateDevice&&a.devicePrimaryPhone)field(g,'الرقم الأساسي للجهاز',a.devicePrimaryPhone);
+    if(a.phoneVerified){
+      field(g,'طريقة الإثبات',a.phoneVerifiedMethod==='telegram_contact'?'تيليجرام تلقائيًا ✅':a.phoneVerifiedMethod==='whatsapp_free_owner_approved'?'واتساب بموافقتك ✅':'مثبت ✅');
+      if(a.verifiedAt)field(g,'تاريخ الإثبات',fmtTime(a.verifiedAt));
+    }
+    if(a.duplicateDevice&&a.devicePrimaryPhone)field(g,'الرقم الأساسي للجهاز',(accountNameFor(a.devicePrimaryPhone)?accountNameFor(a.devicePrimaryPhone)+' — ':'')+a.devicePrimaryPhone);
     if(a.freeVerification)field(g,'كود إثبات واتساب',a.freeVerification.code);
-    if(a.phoneVerified&&a.phoneVerifiedMethod==='telegram_contact')field(g,'طريقة الإثبات','تيليجرام تلقائيًا ✅');
     if(a.telegramLinked)field(g,'إشعارات تيليجرام','مربوط ✅ أكواد التتبع والحالات بتوصله تلقائيًا');
     if(a.telegramVerificationPending&&!a.phoneVerified)field(g,'إثبات تيليجرام','رابط الإثبات اتبعت للعميل ومستني يشارك رقمه ⏳');
     card.appendChild(g);
@@ -944,6 +984,31 @@ function renderAccounts(){
     card.appendChild(acts);
     box.appendChild(card);
   });
+  if(pendingList.length){
+    box.appendChild(el('div','empty','تسجيلات منتظرة إثبات الرقم ⏳ ('+pendingList.length+')'));
+    pendingList.slice(0,300).forEach(function(a){
+      var card=el('article','item');
+      var head=el('div','head');
+      var left=el('span');left.appendChild(phoneWithName(a.phone,a.name));
+      head.appendChild(left);
+      head.appendChild(el('span','status pending','تسجيل منتظر إثبات الرقم ⏳'));
+      card.appendChild(head);
+      var g=el('div','grid');
+      field(g,'اسم صاحب الرقم',nameOrMissing(a.name));
+      field(g,'رقم صاحب الحساب',a.phone);
+      field(g,'حالة التسجيل',a.existingBoundToOtherDevice?'حساب موجود مربوط بجهاز تاني — بعد مطابقة الإثبات فك ربط الجهاز القديم الأول ⏳':a.existingAccount?'حساب موجود — هيتربط بجهازه بعد الإثبات ⏳':'تسجيل جديد — هيتنشئ ويتربط بعد الإثبات ⏳');
+      if(a.freeVerification)field(g,'كود إثبات واتساب',a.freeVerification.code);
+      field(g,'تاريخ بدء التسجيل',fmtTime(a.createdAt));
+      card.appendChild(g);
+      if(a.freeVerification){
+        var acts=el('div','actions');
+        acts.appendChild(actionBtn('✅ موافقة إثبات واتساب','ok',function(){approveFreeVerification(a);}));
+        acts.appendChild(actionBtn('❌ رفض الطلب','danger',function(){rejectFreeVerification(a);}));
+        card.appendChild(acts);
+      }
+      box.appendChild(card);
+    });
+  }
 }
 
 /* ===== الكتالوج: فحص عميل قبل النشر ===== */

@@ -173,8 +173,8 @@ const CATALOG_SEED_FILE=process.env.CATALOG_SEED_FILE||path.join(__dirname,'cata
 // آلية الإصدار الثابتة: مع كل نسخة جديدة استبدل jo-data.apk وحدّث الرقمين دول
 // في نفس الـCommit/الرفع؛ بعد نشر Railway تُعلن تلقائيًا من /api/app-version
 // برابط الدومين، وتعرضها لوحة المالك للقراءة فقط من غير حفظ يدوي.
-const HOSTED_APK_VERSION_CODE=85;
-const HOSTED_APK_VERSION_NAME='9.4';
+const HOSTED_APK_VERSION_CODE=86;
+const HOSTED_APK_VERSION_NAME='9.5';
 // تأكيد دفع رسمي مستقبلي: مقفول افتراضيًا، ولا يعمل إلا بتفعيل صريح وسر طويل
 // من متغيرات البيئة. ادعاء العميل أو سكرين شوت لا يمر من هنا أبدًا.
 const PAYMENT_CONFIRMATION_SECRET=String(process.env.PAYMENT_CONFIRMATION_SECRET||'');
@@ -880,6 +880,15 @@ db.appUpdate=normalizeAppUpdate(db.appUpdate);
     o.gift=o.gift===true||(!!o.payerPhone&&o.payerPhone!==o.phone);
     if(o.gift)o.referralCode='';
   }
+  // اسم صاحب الرقم لكل حساب: اسم شكله رقم تليفون يتشال، والحساب القديم
+  // اللي اسمه ناقص يكمل من أحدث طلب لنفس الرقم من نفس جهازه (مش هدية)،
+  // عشان كل رقم يظهر باسمه الحقيقي المسجل في لوحة المالك.
+  for(const a of Object.values(db.accounts)){
+    a.name=cleanAccountName(a.name)||nameFromOwnOrders(a.phone,a.deviceId);
+  }
+  for(const v of Object.values(db.pendingRegistrations)){
+    if(isPlainObject(v))v.name=cleanAccountName(v.name);
+  }
   // أكواد إثبات محفوظة: هاش فقط وصلاحية قصيرة. أي شكل غريب/منتهي يتشال،
   // وسجل الإرسال اليومي يفضل عشان حد التكلفة ما يتصفرش بإعادة التشغيل.
   {
@@ -933,7 +942,7 @@ db.appUpdate=normalizeAppUpdate(db.appUpdate);
       if(!phone||!deviceId||!isPlainObject(v)||expiresAt<=now){delete db.pendingRegistrations[key];continue;}
       const newKey=phone+'|'+deviceId;
       db.pendingRegistrations[newKey]={phone,deviceId:deviceId.slice(0,128),
-        name:typeof v.name==='string'?v.name.slice(0,80):'',
+        name:cleanAccountName(v.name),
         ref:typeof v.ref==='string'?v.ref.trim().toUpperCase().slice(0,40):'',
         existingAccount:v.existingAccount===true,
         createdAt:Number(v.createdAt)||now,expiresAt};
@@ -1412,6 +1421,53 @@ function validDeviceId(value){
   const deviceId=value.trim();
   if(!deviceId||deviceId.length>128||DANGEROUS_KEYS.has(deviceId))return '';
   return deviceId;
+}
+// اسم صاحب الرقم الحقيقي المسجل: نفس قاعدة التطبيق بالظبط — اسم حقيقي
+// مش رقم تليفون متنكر في صورة اسم، ومسافات موحدة وحد أقصى 80 حرفًا.
+// أي قيمة غير صالحة ترجع فاضية فلا تظهر في اللوحة ولا تحل محل اسم سليم.
+function cleanAccountName(value){
+  if(typeof value!=='string')return '';
+  const name=value.trim().replace(/\s+/g,' ').slice(0,80);
+  if(name.length<2)return '';
+  const digits=name.replace(/[٠-٩]/g,d=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g,d=>String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d))).replace(/[\s\-()]/g,'');
+  if(/^\+?20?1[0125]\d{8}$/.test(digits)||/^\+?\d{7,}$/.test(digits))return '';
+  return name;
+}
+// أحدث اسم مسجل في طلبات نفس الجهاز لنفس الرقم (مش هدية لرقم تاني):
+// بيكمل اسم حساب قديم اتفتح قبل ما الاسم يتخزن، من غير ما اسم المرسل
+// يتلزق في حساب اللي اتشحن له.
+function nameFromOwnOrders(phone,deviceId){
+  const p=normalizePhone(phone);
+  if(!p||!deviceId)return '';
+  for(const o of db.orders){
+    if(!isPlainObject(o)||o.gift===true)continue;
+    if(normalizePhone(o.phone)!==p)continue;
+    if(String(o.deviceId||'')!==String(deviceId))continue;
+    const name=cleanAccountName(o.customerName);
+    if(name)return name;
+  }
+  return '';
+}
+// الاسم اللي يظهر للمالك لأي رقم: اسم الحساب المسجل، ولو ناقص يكمل من
+// طلبات نفس الجهاز، ولو الرقم من غير حساب يبقى اسم الطلب نفسه بس.
+function registeredNameFor(phone,deviceId,orderName){
+  const acc=findAccount(phone);
+  const own=acc?cleanAccountName(acc.name):'';
+  if(own)return own;
+  const fromOrders=nameFromOwnOrders(phone,deviceId||(acc&&acc.deviceId)||'');
+  if(fromOrders)return fromOrders;
+  // اسم التسجيل المنتظر غير المُثبت ما يظهرش كاسم صاحب الرقم أبدًا:
+  // أي جهاز غريب يقدر يعمل تسجيل منتظر برقم غيره واسم مزيف.
+  return cleanAccountName(orderName);
+}
+// تحديث اسم الحساب من جهازه المربوط بس: العميل غيّر اسمه في التطبيق
+// فيظهر الاسم الحقيقي الحالي في اللوحة، ومحدش يقدر يغير اسم غيره.
+function syncAccountName(acc,rawName){
+  const name=cleanAccountName(rawName);
+  if(!acc||!name||cleanAccountName(acc.name)===name)return false;
+  acc.name=name;
+  return true;
 }
 function referralStats(acc,statsMap){
   // المعلقة منفصلة المصدر: من دعواتي (5 لكل صديق) غير معلقة دخولي برابط
@@ -2249,14 +2305,21 @@ function adminAccount(a,statsMap){
   resetDailyCounters(a);
   const stats=referralStats(a,statsMap);
   const freeRecord=activeFreeVerificationForAccount(a);
-  return {phone:a.phone,name:a.name||'',refCode:typeof a.refCode==='string'?a.refCode:'',coins:a.coins,earnedCoins:a.earnedCoins,purchasedCoins:a.purchasedCoins,pendingCoins:a.pendingCoins,
+  // بيانات صاحب الرقم المسجلة للمالك بس: الاسم الحقيقي وكل بيانات
+  // الحساب، من غير معرّف جهاز ولا أي سر أو كود إثبات غير كود الواتساب
+  // اللي اللوحة بتعرضه أصلًا للمطابقة.
+  return {phone:a.phone,name:registeredNameFor(a.phone,a.deviceId),refCode:typeof a.refCode==='string'?a.refCode:'',coins:a.coins,earnedCoins:a.earnedCoins,purchasedCoins:a.purchasedCoins,pendingCoins:a.pendingCoins,
     phoneVerified:isVerified(a),
     phoneVerifiedMethod:typeof a.phoneVerifiedMethod==='string'?a.phoneVerifiedMethod:'',
+    verifiedAt:typeof a.verifiedAt==='string'?a.verifiedAt:'',
     telegramVerificationPending:!!activeTelegramVerification(a.phone,Date.now(),a.deviceId),telegramLinked:!!telegramLinkForAccount(a),
     freeVerification:freeRecord?{code:freeRecord.code,createdAt:new Date(freeRecord.createdAt).toISOString(),
       expiresAt:new Date(freeRecord.expiresAt).toISOString()}:null,
     confirmedActivity:a.confirmedActivity,referrals:a.referrals,
     invitedCount:stats.invitedCount,pendingReferralCount:stats.pendingCount,
+    referralEarnedCoins:Math.max(0,Math.floor(Number(a.referralEarnedCoins)||0)),
+    dailyEarned:Math.max(0,Math.floor(Number(a.dailyEarned)||0)),
+    coinDebt:Math.max(0,Math.floor(Number(a.coinDebt)||0)),
     welcomeGiftClaimed:!!a.welcomeGiftClaimedAt,createdAt:a.createdAt||'',
     ...duplicateDeviceInfo(a)};
 }
@@ -2298,7 +2361,7 @@ function publicPendingAccount(pending){
 }
 function adminPendingRegistration(pending){
   const freeRecord=activeFreeVerification(pending.phone,Date.now(),pending.deviceId);
-  return {phone:pending.phone,name:pending.name||'',coins:0,earnedCoins:0,purchasedCoins:0,
+  return {phone:pending.phone,name:cleanAccountName(pending.name)||registeredNameFor(pending.phone,pending.deviceId),coins:0,earnedCoins:0,purchasedCoins:0,
     pendingCoins:0,phoneVerified:false,pendingRegistration:true,
     existingAccount:pending.existingAccount===true,
     existingBoundToOtherDevice:(()=>{const a=findAccount(pending.phone);
@@ -2324,7 +2387,7 @@ function finalizePendingRegistration(pending,method){
   if(other)return {error:devicePrimaryMessage(other.phone),code:'device_primary_number',primaryPhoneMasked:maskedPrimaryPhone(other.phone)};
   const isNew=!acc;
   if(isNew){
-    acc=ensureAccountFields({phone,deviceId,name:pending.name||'',coins:0,pendingCoins:0,
+    acc=ensureAccountFields({phone,deviceId,name:cleanAccountName(pending.name),coins:0,pendingCoins:0,
       refCode:newRefCode(),referrals:0,phoneVerified:true,confirmedActivity:0,
       createdAt:new Date().toISOString()});
     db.accounts[phone]=acc;
@@ -2332,7 +2395,7 @@ function finalizePendingRegistration(pending,method){
     ensureAccountFields(acc);
     acc.deviceId=deviceId;
     acc.deviceReboundAt=new Date().toISOString();
-    if(pending.name&&!acc.name)acc.name=pending.name;
+    syncAccountName(acc,pending.name);
   }
   acc.phoneVerified=true;acc.deviceVerified=false;acc.verified=false;
   acc.verifiedAt=new Date().toISOString();
@@ -2756,6 +2819,11 @@ function applyOrderStatus(o,next,via){
 }
 function ownerOrderOut(o){
   const c=Object.assign({},o);
+  // اسم صاحب الرقم الحقيقي المسجل جنب كل رقم في اللوحة: رقم اللي
+  // هيتشحن وحساب الدافع، من غير معرّف جهاز أو أي بيانات حساسة زيادة.
+  c.accountName=registeredNameFor(o.phone,o.deviceId,o.gift?'':o.customerName);
+  const payer=normalizePhone(o.payerPhone)||normalizePhone(o.accountPhone);
+  c.payerName=payer?registeredNameFor(payer,'',(o.payWith==='coins'||payer!==normalizePhone(o.phone))?o.customerName:''):'';
   delete c.deviceId;delete c.ipHash;delete c.telegramNotified;delete c.paymentEventId;
   const alert=isPlainObject(o.ownerTelegramAlert)?o.ownerTelegramAlert:null;
   delete c.ownerTelegramAlert;
@@ -3388,7 +3456,10 @@ const server=http.createServer(async(req,res)=>{
         // معرفة معرّف الجهاز المربوط نفسه هي الإثبات هنا، والرد من غير
         // حقل existing فلا يتسرب وجود الرقم لأي حد تاني.
         const a=ensureAccountFields(existing);
-        let changedExisting=tryAttachDeferred(a);
+        // الاسم الحقيقي الحالي من جهاز صاحب الرقم نفسه: بيكمل اسم
+        // الحسابات القديمة وبيتحدث لو العميل غيّر اسمه في التطبيق.
+        let changedExisting=syncAccountName(a,b.name);
+        changedExisting=tryAttachDeferred(a)||changedExisting;
         changedExisting=tryUnlockReferral(a)||changedExisting;
         changedExisting=tryUnlockReferralsForOwner(a)||changedExisting;
         if(changedExisting)save();
@@ -3415,7 +3486,7 @@ const server=http.createServer(async(req,res)=>{
       const code=typeof b.ref==='string'?b.ref.trim().toUpperCase():'';
       const previous=findPendingRegistration(phone,deviceId);
       const pending={phone,deviceId,
-        name:(typeof b.name==='string'&&b.name.trim()?b.name.trim().slice(0,80):(previous&&previous.name)||''),
+        name:cleanAccountName(b.name)||cleanAccountName(previous&&previous.name),
         ref:code||(previous&&previous.ref)||'',
         existingAccount:!!existing,
         createdAt:(previous&&previous.createdAt)||Date.now(),
@@ -4553,6 +4624,7 @@ const server=http.createServer(async(req,res)=>{
         registered:!!account,accountPhone:account?account.phone:'',
         deviceId:validDeviceId(b.deviceId)||'',ipHash,
         status:'pending',paymentConfirmationExpiresAt:paymentExpiryFromNow(),createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
+      if(account&&o.deviceId&&account.deviceId===o.deviceId)syncAccountName(account,o.customerName);
       db.orders.unshift(o);
       idempotencyRecord(idemScope,idemKey,'order',o.id,phone,fingerprint);
       save();notifyTelegramNewOrder(o);
@@ -4618,6 +4690,7 @@ const server=http.createServer(async(req,res)=>{
           note:cleanText(b.note,300),
           registered:true,accountPhone:account.phone,deviceId,
           status:'pending',paymentConfirmationExpiresAt:paymentExpiryFromNow(),createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
+        syncAccountName(account,o.customerName);
         db.orders.unshift(o);
         idempotencyRecord(idemScope,idemKey,'order',o.id,phone,'topup:'+packCoins);
         save();notifyTelegramNewOrder(o);
@@ -4695,6 +4768,11 @@ const server=http.createServer(async(req,res)=>{
         registered:!!account,accountPhone:account?account.phone:'',
         deviceId:validDeviceId(b.deviceId)||'',ipHash:crypto.createHash('sha256').update(clientIp(req)).digest('hex'),
         status:'pending',paymentConfirmationExpiresAt:payWith==='cash'?paymentExpiryFromNow():'',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
+      // اسم العميل في الطلب هو اسم المرسل: يتخزن في حسابه هو بس لما
+      // الطلب بالكوينز من حسابه، أو كاش لنفس رقمه من نفس جهازه المربوط.
+      // الهدية أو الشحن لرقم تاني عمره ما يغير اسم صاحب الرقم التاني.
+      if(account&&payWith==='coins')syncAccountName(account,o.customerName);
+      else if(account&&!o.gift&&o.deviceId&&account.deviceId===o.deviceId)syncAccountName(account,o.customerName);
       if(payWith==='coins')autoApproveOrder(o,'coins_held','coins');
       db.orders.unshift(o);
       idempotencyRecord(idemScope,idemKey,'order',o.id,phone,orderFingerprint);
@@ -4833,7 +4911,7 @@ const server=http.createServer(async(req,res)=>{
     }
     if(p==='/api/redemptions'&&req.method==='GET'){
       if(!(await requireOwner(req,res)))return;
-      return send(req,res,200,{redemptions:db.redemptions.map(r=>{const c=Object.assign({},r);delete c.telegramNotified;return c;})});
+      return send(req,res,200,{redemptions:db.redemptions.map(r=>{const c=Object.assign({},r);c.accountName=registeredNameFor(r.phone);delete c.telegramNotified;return c;})});
     }
     // صفحة رابط الإحالة العام: زر التحميل من إعداد تحديث التطبيق في اللوحة، أو APP_DOWNLOAD_URL احتياطيًا.
     const refMatch=p.match(/^\/ref\/([A-Za-z0-9-]+)$/);
